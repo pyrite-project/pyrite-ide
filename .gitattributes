@@ -1,0 +1,4 @@
+# Shell scripts run on Linux and macOS CI runners; CRLF would break them.
+*.sh text eol=lf
+# Inno Setup scripts are only compiled on Windows; keep native CRLF there.
+*.iss text eol=crlf

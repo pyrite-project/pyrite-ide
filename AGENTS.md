@@ -4,7 +4,7 @@
 
 PyriteIDE is a Flutter desktop/mobile app. Main Dart code lives in `lib/`: `lib/main.dart` boots the app, `lib/app/` contains app setup and routing, `lib/core/` contains shared models, services, SDK APIs, constants, and persistence, and `lib/pages/` contains feature screens such as editor, files, git, plugins, settings, and device tools. Reusable UI and feature modules are under `lib/shared/` and `lib/features/`.
 
-Tests live in `test/` and generally mirror the affected area, for example `test/core/services/file/...` or `test/git/...`. Static assets are in `assets/`, docs are in `docs/`, and platform runners are in `android/`, `linux/`, `macos/`, and `windows/`. Local path dependencies include `flserial/`, `python_runtime/`, and `third_party/`.
+Tests live in `test/` and generally mirror the affected area, for example `test/core/services/file/...` or `test/git/...`. Static assets are in `assets/`, docs are in `docs/`, and platform runners are in `android/`, `linux/`, `macos/`, and `windows/`. Local path dependencies include `flserial/`, `python_runtime/`, and `third_party/`. Release packaging lives in `packaging/`: `packaging/windows/pyrite_ide.iss` is the Inno Setup script CI compiles into the Windows setup EXE, and `packaging/macos/make_dmg.sh` wraps the built `.app` into a drag-install DMG.
 
 ## Build, Test, and Development Commands
 

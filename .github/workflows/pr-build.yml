@@ -201,14 +201,35 @@ jobs:
             fi
           done < <(find "$app" -type f -print0)
           ditto -c -k --sequesterRsrc --keepParent "$app" pyra-out/macos-universal.zip
+          version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -1 | cut -d+ -f1)
+          bash packaging/macos/make_dmg.sh "$app" pyra-out "$version"
+      - name: Install Inno Setup
+        if: matrix.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem -Path "$env:ProgramFiles\Inno Setup*\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = Get-ChildItem -Path "$env:ProgramFiles\Inno Setup*\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
+          [System.IO.File]::AppendAllText($env:GITHUB_PATH, "$($iscc.DirectoryName)`n")
       - name: Build Windows
         if: matrix.target == 'windows-x64'
         shell: pwsh
         run: |
           flutter build windows --release --verbose
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path build/windows/x64/runner/Release/* `
-            -DestinationPath pyra-out/windows-x64.zip
+          $releasePath = Join-Path $env:GITHUB_WORKSPACE "build\windows\x64\runner\Release"
+          Compress-Archive -Path "$releasePath\*" -DestinationPath pyra-out/windows-x64.zip
+          $version = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value -split '\+')[0].Trim()
+          ISCC.exe "/DAppVersion=$version" `
+            "/DSourceDir=$releasePath" `
+            "/DOutputDir=$env:GITHUB_WORKSPACE\pyra-out" `
+            "packaging\windows\pyrite_ide.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Android APKs
         if: matrix.target == 'android'
         run: |

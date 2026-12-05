@@ -57,9 +57,20 @@ jobs:
             command: |
               dart run serious_python:main package "assets/python_runtime_boot" --platform Windows --asset "assets/python_runtime_boot.zip" --verbose
               flutter build windows --release --verbose
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $releasePath = Join-Path $env:GITHUB_WORKSPACE "build\windows\x64\runner\Release"
               Compress-Archive -Path "$releasePath\*" -DestinationPath pyride-windows.zip
-            output_path: pyride-windows.zip
+              # Portable ZIP above stays for people who do not want an install;
+              # the setup EXE is the artifact most users should download.
+              $version = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value -split '\+')[0].Trim()
+              ISCC.exe "/DAppVersion=$version" `
+                "/DSourceDir=$releasePath" `
+                "/DOutputDir=$env:GITHUB_WORKSPACE\build\installers" `
+                "packaging\windows\pyrite_ide.iss"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            output_path: |
+              pyride-windows.zip
+              build/installers/*.exe
 
           - os: macos-latest
             target: macos
@@ -69,7 +80,12 @@ jobs:
               cd build/macos/Build/Products/Release
               zip -r pyride-macos-darwin.zip PyriteIDE.app
               cd -
-            output_path: build/macos/Build/Products/Release/*.zip
+              version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -1 | cut -d+ -f1)
+              bash packaging/macos/make_dmg.sh \
+                "build/macos/Build/Products/Release/PyriteIDE.app" build/installers "$version"
+            output_path: |
+              build/macos/Build/Products/Release/*.zip
+              build/installers/*.dmg
 
           - os: ubuntu-latest
             target: linux
@@ -111,6 +127,23 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y ninja-build libgtk-3-dev pkg-config libmpv-dev mpv
+
+      # windows-latest does not ship Inno Setup. Find it first so a preinstalled
+      # copy is reused, then fall back to Chocolatey; GITHUB_PATH makes ISCC.exe
+      # resolvable from the matrix build command.
+      - name: Install Inno Setup
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem -Path "$env:ProgramFiles\Inno Setup*\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = Get-ChildItem -Path "$env:ProgramFiles\Inno Setup*\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
+          [System.IO.File]::AppendAllText($env:GITHUB_PATH, "$($iscc.DirectoryName)`n")
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

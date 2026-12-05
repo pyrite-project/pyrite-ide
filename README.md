@@ -43,12 +43,12 @@ PyriteIDE 将本地项目、MicroPython 开发板与日常开发工具整合进�
 
 | 平台 | 发布产物 | 主要能力 |
 | --- | --- | --- |
-| Windows (Windows10 1607及更新版本) | ZIP | 桌面终端、USB 串口、完整工作区 |
-| macOS | App ZIP | 桌面终端、USB 串口、完整工作区 |
+| Windows (Windows10 1607及更新版本) | EXE 安装包、ZIP | 桌面终端、USB 串口、完整工作区 |
+| macOS | DMG 安装镜像、App ZIP | 桌面终端、USB 串口、完整工作区 |
 | Linux | tar.gz | 桌面终端、USB 串口、完整工作区 |
 | Android | 分 ABI APK | 移动布局、USB 串口、开发板文件 |
 
-普通用户下载对应的文件解压或安装即可使用。
+普通用户下载对应的文件解压或安装即可使用。安装包目前没有代码签名：Windows 上首次运行 EXE 时 SmartScreen 可能提示“未知发布者”，选择“更多信息 → 仍要运行”；macOS 上的 DMG 采用 ad-hoc 签名，首次打开需在应用上右键选择“打开”，或到“系统设置 → 隐私与安全性”中放行。不想安装时可以直接使用 ZIP 免安装版本。
 
 Linux 平台需提前安装 libmpv-dev 和 mpv：
 
