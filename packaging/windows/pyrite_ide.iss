@@ -37,6 +37,9 @@
 AppId={{A5DDB3C6-03B6-4312-84A8-62DB6A48554D}
 AppName={#AppName}
 AppVersion={#AppVersion}
+; AppVersion is a three-part x.y.z, which Inno leaves out of the setup's file
+; properties; pad it so Explorer can show a version for the installer itself.
+VersionInfoVersion={#AppVersion}.0
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 AppPublisherURL={#AppUrl}
