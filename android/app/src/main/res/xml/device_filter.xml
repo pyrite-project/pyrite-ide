@@ -1,4 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!--
+        USB ids are decimal because the Android USB host filter parser reads
+        vendor-id/product-id as integers. Sources: the USB-IF vendor database
+        for the vendor ids, and each board vendor's published USB descriptors
+        (Espressif ESP32-S3 native USB uses 0x303A:0x1001).
+
+        Vendor-only entries (no product-id) match every product from that
+        vendor, so a board that changes its product id in a new bootloader or
+        board revision still reaches the app.
+    -->
+    <!-- Espressif ESP32-S3 USB JTAG/serial debug unit (0x303A:0x1001) -->
     <usb-device vendor-id="12346" product-id="4097" />
+    <!-- Espressif 0x303A: other ESP32 family products -->
+    <usb-device vendor-id="12346" />
+    <!-- Raspberry Pi 0x2E8A (RP2040) -->
+    <usb-device vendor-id="11914" />
+    <!-- STMicroelectronics 0x0483 (STM32) -->
+    <usb-device vendor-id="1155" />
+    <!-- WCH 0x1A86 (CH340/CH341 bridges, CH32 boards) -->
+    <usb-device vendor-id="6790" />
+    <!-- Silicon Labs 0x10C4 (CP210x bridges) -->
+    <usb-device vendor-id="4292" />
+    <!-- Arduino 0x2341 -->
+    <usb-device vendor-id="9025" />
+    <!-- Adafruit 0x239A -->
+    <usb-device vendor-id="9114" />
+    <!-- FTDI 0x0403 (FT232/FT231 bridges used by many boards) -->
+    <usb-device vendor-id="1027" />
 </resources>

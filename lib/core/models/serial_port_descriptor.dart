@@ -59,8 +59,26 @@ class SerialPortDescriptor {
   }
 
   /// Wraps a flserial scan result when no richer metadata is available.
-  factory SerialPortDescriptor.fromBasic(SerialPortInfo info) =>
-      SerialPortDescriptor(path: info.path, description: info.description);
+  ///
+  /// Android's scan already knows the USB ids, so dropping them here made every
+  /// port look non-USB (`isUsb` is `vid != null`) and left the device panel
+  /// without VID/PID. The description stays exactly what flserial reported;
+  /// only the pyserial-style hwid is derived, and only when both ids are known.
+  factory SerialPortDescriptor.fromBasic(SerialPortInfo info) {
+    final vid = info.vid;
+    final pid = info.pid;
+    return SerialPortDescriptor(
+      path: info.path,
+      description: info.description,
+      hwid: vid != null && pid != null
+          ? usbInfo(vid: vid, pid: pid)
+          : notAvailable,
+      vid: vid,
+      pid: pid,
+      manufacturer: info.manufacturer,
+      product: info.product,
+    );
+  }
 
   /// pyserial's placeholder for fields it could not determine.
   static const notAvailable = 'n/a';
@@ -97,7 +115,18 @@ class SerialPortDescriptor {
     return '${_hex4(vid)}:${_hex4(pid ?? 0)}';
   }
 
-  SerialPortInfo toBasic() => SerialPortInfo(path, description);
+  /// Round-trips into the flserial shape used by the plugin SDK.
+  ///
+  /// USB fields travel with the port: a caller that converts a descriptor and
+  /// hands it back must not silently turn a USB board into an unknown port.
+  SerialPortInfo toBasic() => SerialPortInfo(
+    path,
+    description,
+    vid: vid,
+    pid: pid,
+    manufacturer: manufacturer,
+    product: product,
+  );
 
   /// pyserial `usb_description`. A missing product next to an interface reads
   /// `None` there, so it does here too.
