@@ -225,6 +225,17 @@ enum I18nKey {
     'file.action.create_folder_in_folder',
     '在 {folder} 新建文件夹',
   ),
+  fileActionCopy('file.action.copy', '复制'),
+  fileActionCopySelectedCount(
+    'file.action.copy_selected_count',
+    '复制选中的 {count} 个项目',
+  ),
+  fileActionPaste('file.action.paste', '粘贴'),
+  fileActionPasteToFolder('file.action.paste_to_folder', '粘贴到 {folder}'),
+  fileActionPasteBlockedIntoSelf(
+    'file.action.paste_blocked_into_self',
+    '不能粘贴到该文件夹自身或它的子文件夹',
+  ),
   fileActionDownloadSelectedToLocalFolder(
     'file.action.download_selected_to_local_folder',
     '下载选中的 {count} 个项目到本地文件夹 {folder}',
@@ -353,6 +364,30 @@ enum I18nKey {
   fileMessageCreateLocalFolderFailed(
     'file.message.create_local_folder_failed',
     '创建本地文件夹失败：{error}',
+  ),
+  fileMessageCopiedLocalItems(
+    'file.message.copied_local_items',
+    '已复制 {count} 个本地项目',
+  ),
+  fileMessagePastedLocalItems(
+    'file.message.pasted_local_items',
+    '已粘贴 {count} 个本地项目',
+  ),
+  fileMessagePastedLocalItemsPartial(
+    'file.message.pasted_local_items_partial',
+    '已粘贴 {done} 个本地项目，{failed} 个失败',
+  ),
+  fileMessageClipboardEmpty(
+    'file.message.clipboard_empty',
+    '没有可粘贴的本地项目，请先在文件树中复制',
+  ),
+  fileMessagePasteTargetMissing(
+    'file.message.paste_target_missing',
+    '粘贴目标文件夹不存在：{path}',
+  ),
+  fileMessagePasteTargetNotDirectory(
+    'file.message.paste_target_not_directory',
+    '粘贴目标不是文件夹：{path}',
   ),
   fileMessageCreatedLocalFile(
     'file.message.created_local_file',

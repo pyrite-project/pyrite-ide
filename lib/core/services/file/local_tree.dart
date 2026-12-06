@@ -5,6 +5,7 @@ import 'package:path/path.dart' as path;
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
+import 'package:pyrite_ide/core/services/file/file_clipboard.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/file_rename.dart';
 import 'package:pyrite_ide/core/services/file/file_sort.dart';
@@ -39,6 +40,13 @@ class LocalFileItemsNotifier
     // folders that are already expanded, not just the next one opened.
     ref.listen(fileSortModeProvider, (_, _) {
       if (ref.read(fileProvider) != null) buildRootFileListItems();
+    });
+    // The copy/paste clipboard outlives a reload -- pasting after a refresh is
+    // normal -- but not a workspace switch: it is pruned here, next to the
+    // pane that owns the paths, so a paste cannot write copies into a project
+    // the user has already left.
+    ref.listen<String?>(fileProvider.select((dir) => dir?.path), (_, next) {
+      ref.read(fileClipboardProvider.notifier).retainInside(next);
     });
   }
 

@@ -18,6 +18,8 @@ import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.
 import 'package:pyrite_ide/core/services/file/board_backend.dart';
 import 'package:pyrite_ide/core/services/file/board_provider.dart';
 import 'package:pyrite_ide/core/services/file/board_tree.dart';
+import 'package:pyrite_ide/core/services/file/file_clipboard.dart';
+import 'package:pyrite_ide/core/services/file/file_copy.dart';
 import 'package:pyrite_ide/core/services/file/file_manager.dart';
 import 'package:pyrite_ide/core/services/file/file_ops.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
@@ -36,8 +38,7 @@ import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 import 'package:super_tree/super_tree.dart';
 
 final localFileSelectionModeProvider = StateProvider<bool>((ref) => false);
-final boardFileSelectionModeProvider = StateProvider<bool>((ref) => false);
-final localFileScrollControllerProvider = Provider.autoDispose((ref) {
+final boardFileSelectionModeProvider = StateProvider<bool>((ref) => false);final localFileScrollControllerProvider = Provider.autoDispose((ref) {
   final controller = ScrollController();
   ref.onDispose(controller.dispose);
   return controller;
@@ -1059,6 +1060,143 @@ class ProjectFiles extends ConsumerWidget {
     }
   }
 
+  /// Copies the current local selection into the internal clipboard.
+  ///
+  /// Multi-select is the normal case: whatever is selected is what gets
+  /// copied, which is also why the menu row shows the count.
+  void _copySelectedLocalItems(BuildContext context, WidgetRef ref) {
+    final nodes = ref.read(fileProvider.notifier).getSelectedNodes();
+    if (nodes.isEmpty) {
+      showEditorMessage(
+        context,
+        translateForWidget(ref, I18nKey.fileMessageSelectLocalItem),
+      );
+      return;
+    }
+    ref.read(fileClipboardProvider.notifier).copy([
+      for (final node in nodes)
+        FileClipboardEntry(path: node.id, isDirectory: node.data is FolderItem),
+    ]);
+    showEditorMessage(
+      context,
+      translateForWidgetWithReplacements(
+        ref,
+        I18nKey.fileMessageCopiedLocalItems,
+        {'count': nodes.length.toString()},
+      ),
+    );
+  }
+
+  /// Whether the clipboard can be pasted into [targetDirectory].
+  ///
+  /// Only the structural rule is checked here: the menu exists to steer the
+  /// user away from the one paste that would recurse forever, and a disk probe
+  /// per row would make the menu wait on I/O. A stale target is refused by
+  /// [inspectPasteTarget] when the paste actually runs.
+  PasteTargetProblem? _clipboardPasteProblem(
+    FileClipboard clipboard,
+    String targetDirectory,
+  ) {
+    for (final entry in clipboard.entries) {
+      final problem = structuralPasteProblem(
+        sourcePath: entry.path,
+        sourceIsDirectory: entry.isDirectory,
+        targetDirectory: targetDirectory,
+      );
+      if (problem != null) return problem;
+    }
+    return null;
+  }
+
+  /// Human-readable reason for a refused paste target.
+  String _pasteProblemMessage(
+    WidgetRef ref,
+    PasteTargetProblem problem,
+    String targetDirectory,
+  ) {
+    switch (problem) {
+      case PasteTargetProblem.intoItself:
+        return translateForWidget(ref, I18nKey.fileActionPasteBlockedIntoSelf);
+      case PasteTargetProblem.missing:
+        return translateForWidgetWithReplacements(
+          ref,
+          I18nKey.fileMessagePasteTargetMissing,
+          {'path': displayPathName(targetDirectory)},
+        );
+      case PasteTargetProblem.notADirectory:
+        return translateForWidgetWithReplacements(
+          ref,
+          I18nKey.fileMessagePasteTargetNotDirectory,
+          {'path': displayPathName(targetDirectory)},
+        );
+    }
+  }
+
+  /// Copies the clipboard contents into [targetDirectory], then refreshes.
+  ///
+  /// The clipboard is read, not consumed: pasting the same paths twice is a
+  /// normal thing to do and the duplicate names are handled by the copy layer.
+  Future<void> _pasteClipboardInto(
+    BuildContext context,
+    WidgetRef ref,
+    String targetDirectory,
+  ) async {
+    final clipboard = ref.read(fileClipboardProvider);
+    if (clipboard.isEmpty) {
+      showEditorMessage(
+        context,
+        translateForWidget(ref, I18nKey.fileMessageClipboardEmpty),
+      );
+      return;
+    }
+    for (final entry in clipboard.entries) {
+      final problem = await inspectPasteTarget(
+        sourcePath: entry.path,
+        sourceIsDirectory: entry.isDirectory,
+        targetDirectory: targetDirectory,
+      );
+      if (problem == null) continue;
+      if (!context.mounted) return;
+      showIdeError(
+        context,
+        _pasteProblemMessage(ref, problem, targetDirectory),
+      );
+      return;
+    }
+
+    final outcome = await copyPathsIntoDirectory(
+      sourcePaths: clipboard.paths,
+      targetDirectory: targetDirectory,
+    );
+    await ref.read(localFileItemsProvider.notifier).buildRootFileListItems();
+    if (!context.mounted) return;
+
+    if (!outcome.hasFailures) {
+      showEditorMessage(
+        context,
+        translateForWidgetWithReplacements(
+          ref,
+          I18nKey.fileMessagePastedLocalItems,
+          {'count': outcome.copiedPaths.length.toString()},
+        ),
+      );
+      return;
+    }
+    // One message for the whole batch; the per-path errors are already in the
+    // log through copyPathsIntoDirectory.
+    showIdeError(
+      context,
+      translateForWidgetWithReplacements(
+        ref,
+        I18nKey.fileMessagePastedLocalItemsPartial,
+        {
+          'done': outcome.copiedPaths.length.toString(),
+          'failed': outcome.failures.length.toString(),
+        },
+      ),
+    );
+  }
+
   Menu _buildLocalNodeMenu(
     BuildContext context,
     WidgetRef ref,
@@ -1081,6 +1219,17 @@ class ProjectFiles extends ConsumerWidget {
     final TreeNode<FileSystemItem>? localFolderTarget = ref
         .read(fileProvider.notifier)
         .getFocusFolderNode();
+    // Copy/paste and the ignore-list rows are driven by providers, so the menu
+    // has to watch them: a copy made while the menu is open (or the workspace
+    // changing) must not leave a stale "paste" row behind.
+    final clipboard = ref.watch(fileClipboardProvider);
+    final pasteTarget = pasteTargetForNode(
+      nodePath: node.id,
+      isFolder: node.data is FolderItem,
+    );
+    final pasteProblem = clipboard.isEmpty
+        ? null
+        : _clipboardPasteProblem(clipboard, pasteTarget);
     String tr(I18nKey key, [Map<String, String> replacements = const {}]) {
       var value = translateForWidget(ref, key);
       for (final entry in replacements.entries) {
@@ -1128,6 +1277,27 @@ class ProjectFiles extends ConsumerWidget {
                   .deleteSelectedLocalItems(context);
             }
           },
+        ),
+        MenuAction(
+          title: selectedCount > 1
+              ? tr(I18nKey.fileActionCopySelectedCount, {
+                  'count': selectedCount.toString(),
+                })
+              : tr(I18nKey.fileActionCopy),
+          callback: () => _copySelectedLocalItems(context, ref),
+        ),
+        MenuAction(
+          title: pasteProblem != null
+              ? tr(I18nKey.fileActionPasteBlockedIntoSelf)
+              : clipboard.isEmpty
+              ? tr(I18nKey.fileActionPaste)
+              : tr(I18nKey.fileActionPasteToFolder, {
+                  'folder': path.basename(pasteTarget),
+                }),
+          callback: () => _pasteClipboardInto(context, ref, pasteTarget),
+          attributes: MenuActionAttributes(
+            disabled: clipboard.isEmpty || pasteProblem != null,
+          ),
         ),
         MenuSeparator(),
         MenuAction(
