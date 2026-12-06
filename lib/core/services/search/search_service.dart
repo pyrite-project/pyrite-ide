@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as path;
 import 'package:pyrite_ide/core/services/file/local_backend.dart';
+import 'package:pyrite_ide/core/services/search/glob_filter.dart';
 
 /// Files larger than this are skipped from content search to avoid reading
 /// huge binaries into memory.
@@ -19,6 +20,9 @@ class SearchOptions {
     this.caseSensitive = false,
     this.wholeWord = false,
     this.replaceText = '',
+    this.includeGlobs = const [],
+    this.excludeGlobs = const [],
+    this.scopePath,
   });
 
   final String pattern;
@@ -29,7 +33,42 @@ class SearchOptions {
   /// Replacement text used by the cross-file replace action.
   final String replaceText;
 
+  /// Globs a file must match at least one of, else an empty list for "any".
+  ///
+  /// Matched against the path relative to the scan root, `/`-separated — see
+  /// [SearchGlobFilter].
+  final List<String> includeGlobs;
+
+  /// Globs that rule a file out even when an include matched it.
+  final List<String> excludeGlobs;
+
+  /// Directory to scan instead of the workspace root.
+  ///
+  /// `null` means the whole workspace. [SearchRunner] refuses a path outside
+  /// the workspace so a stray absolute path cannot turn a project search into
+  /// a disk-wide walk.
+  final String? scopePath;
+
   bool get isEmpty => pattern.isEmpty;
+
+  /// The compiled include/exclude pair, rebuilt on access.
+  ///
+  /// [SearchOptions] is a const value, so the compiled regexps cannot be
+  /// stored on it; both search halves read this once per run instead of
+  /// compiling per file.
+  SearchGlobFilter get globFilter => SearchGlobFilter.parse(
+    includeGlobs: includeGlobs,
+    excludeGlobs: excludeGlobs,
+  );
+
+  /// Cache key for the set of files [includeGlobs]/[excludeGlobs] select.
+  ///
+  /// The scan cache in [SearchRunner] stores the files that one glob set
+  /// yielded; reusing it under a different set would silently miss files a
+  /// widened include should have found, so the cache compares this instead of
+  /// the whole query (which only changes the in-memory match).
+  String get globSignature =>
+      '${includeGlobs.join('|')}::${excludeGlobs.join('|')}';
 
   SearchOptions copyWith({
     String? pattern,
@@ -37,12 +76,21 @@ class SearchOptions {
     bool? caseSensitive,
     bool? wholeWord,
     String? replaceText,
+    List<String>? includeGlobs,
+    List<String>? excludeGlobs,
+    String? scopePath,
+    bool clearScopePath = false,
   }) => SearchOptions(
     pattern: pattern ?? this.pattern,
     isRegExp: isRegExp ?? this.isRegExp,
     caseSensitive: caseSensitive ?? this.caseSensitive,
     wholeWord: wholeWord ?? this.wholeWord,
     replaceText: replaceText ?? this.replaceText,
+    includeGlobs: includeGlobs ?? this.includeGlobs,
+    excludeGlobs: excludeGlobs ?? this.excludeGlobs,
+    // A nullable field cannot express "unchanged" and "clear" at the same time
+    // with a single optional parameter, so clearing gets its own flag.
+    scopePath: clearScopePath ? null : (scopePath ?? this.scopePath),
   );
 
   /// Compiles the pattern into a [RegExp].
@@ -145,6 +193,37 @@ Future<String?> _safeRead(File file) async {
 String _normalizeContent(String content) =>
     content.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
+/// [filePath] relative to the scan root, `/`-separated for glob matching.
+///
+/// Returns `null` when the path does not sit under the root, which can only
+/// happen for a file the walk never should have yielded; refusing it is safer
+/// than matching a stray absolute path against the user's patterns.
+String? _relativeToRoot(String filePath, String rootPath) {
+  final relative = path.relative(filePath, from: rootPath);
+  // `path.relative` answers an absolute path when the two share no ancestor
+  // (different Windows drives, say); that is not a project-relative path.
+  if (path.isAbsolute(relative)) return null;
+  if (relative == '.') return null;
+  return relative.replaceAll('\\', '/');
+}
+
+/// Resolves the scan root a glob filter must be applied against.
+///
+/// [matchFiles] runs on an already-scanned snapshot, so it re-applies the same
+/// include/exclude set the walk used; without the root the relative paths the
+/// patterns describe cannot be rebuilt. Callers inside the app always have the
+/// root; a missing one is a programming error, not a user state.
+String _requireScanRoot(String? scanRoot, String? scopePath) {
+  final root = scanRoot ?? scopePath;
+  if (root == null) {
+    throw ArgumentError(
+      'matchFiles needs scanRoot (or SearchOptions.scopePath) when include/'
+      'exclude globs are set',
+    );
+  }
+  return path.normalize(root);
+}
+
 /// Line-ending normalized text plus the normalized positions where a `\r`
 /// from a `\r\n` pair was dropped.
 typedef _NormalizedForReplace = ({String text, List<int> droppedCrAt});
@@ -207,11 +286,25 @@ int _rawOffset(int normalizedOffset, List<int> droppedCrAt) {
 /// normalized to `\n` so CRLF projects behave like LF ones. The result is
 /// cached by the caller and re-matched in memory by [matchFiles], so typing or
 /// toggling match options never repeats this walk.
+///
+/// `root` is the scan root, which is the workspace or the user's chosen scope
+/// directory, never the workspace alone. [SearchOptions.includeGlobs] and
+/// [SearchOptions.excludeGlobs] are applied here, before a file is opened, so
+/// a narrow filter also avoids reading the files it leaves out. The progress
+/// total is the candidate count after that filter, not the walk's raw count.
 Future<List<ScannedFile>> scanProject(
   Directory root, {
+  SearchOptions options = const SearchOptions(),
   SearchCancelToken? cancel,
   void Function(int scanned, int total)? onProgress,
 }) async {
+  // A scope directory can vanish between runs; an empty result reads as
+  // "nothing to search" instead of surfacing a FileSystemException as a
+  // broken search.
+  if (!await root.exists()) return const [];
+
+  final globs = options.globFilter;
+  final rootPath = path.normalize(root.path);
   final filePaths = <String>[];
 
   // `followLinks: false` because a recursive walk does not detect cycles: one
@@ -222,6 +315,10 @@ Future<List<ScannedFile>> scanProject(
     if (entity is! File) continue;
     final normalized = path.normalize(entity.path);
     if (_isInsideGitDir(normalized)) continue;
+    if (globs.isActive) {
+      final relative = _relativeToRoot(normalized, rootPath);
+      if (relative == null || !globs.allows(relative)) continue;
+    }
     filePaths.add(normalized);
   }
 
@@ -265,15 +362,30 @@ Future<List<ScannedFile>> scanProject(
 /// for files that actually match, so the vast majority of files in a project
 /// cost a single regex sweep and nothing else. Matches are grouped per line
 /// into the [SearchMatch] structure the results list renders.
+///
+/// [scanRoot] is the directory [files] were walked from. It is only needed
+/// when [SearchOptions.includeGlobs]/[SearchOptions.excludeGlobs] are set:
+/// the globs are re-applied here because the caller may be running against a
+/// cached snapshot taken before the user changed them, and because the isolate
+/// path receives the options without any of the walk's own filtering.
 List<FileSearchResult> matchFiles(
   List<ScannedFile> files,
-  SearchOptions options,
-) {
+  SearchOptions options, {
+  String? scanRoot,
+}) {
   if (options.isEmpty) return const [];
+  final globs = options.globFilter;
+  final rootPath = globs.isActive
+      ? _requireScanRoot(scanRoot, options.scopePath)
+      : null;
   final regex = options.toRegExp(multiLine: true);
   final results = <FileSearchResult>[];
 
   for (final scanned in files) {
+    if (rootPath != null) {
+      final relative = _relativeToRoot(scanned.path, rootPath);
+      if (relative == null || !globs.allows(relative)) continue;
+    }
     final content = scanned.content;
     // Fast reject: no match anywhere means no line bookkeeping for this file.
     if (!regex.hasMatch(content)) continue;
@@ -386,6 +498,7 @@ Future<List<FileSearchResult>> searchInDirectory(
 
   final files = await scanProject(
     root,
+    options: options,
     cancel: cancel,
     onProgress: (scanned, total) => onProgress?.call(
       SearchProgress(
@@ -398,7 +511,7 @@ Future<List<FileSearchResult>> searchInDirectory(
   );
   if (cancel?.cancelled ?? false) return const [];
 
-  final results = matchFiles(files, options);
+  final results = matchFiles(files, options, scanRoot: root.path);
   var matchedLines = 0;
   for (final result in results) {
     matchedLines += result.matchCount;

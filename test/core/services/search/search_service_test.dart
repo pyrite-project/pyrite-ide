@@ -66,6 +66,69 @@ void main() {
     });
   });
 
+  group('SearchOptions globs', () {
+    test('copyWith carries include/exclude globs and the scope', () {
+      const initial = SearchOptions(pattern: 'foo');
+      final options = initial.copyWith(
+        includeGlobs: const ['*.py'],
+        excludeGlobs: const ['build/**'],
+        scopePath: '/work/src',
+      );
+
+      expect(options.pattern, 'foo');
+      expect(options.includeGlobs, ['*.py']);
+      expect(options.excludeGlobs, ['build/**']);
+      expect(options.scopePath, '/work/src');
+    });
+
+    test('clearScopePath clears without losing the other fields', () {
+      const initial = SearchOptions(
+        pattern: 'foo',
+        scopePath: '/work/src',
+        includeGlobs: ['*.py'],
+      );
+
+      final cleared = initial.copyWith(clearScopePath: true);
+
+      expect(cleared.scopePath, isNull);
+      expect(cleared.includeGlobs, ['*.py']);
+      expect(cleared.copyWith(scopePath: '/work/lib').scopePath, '/work/lib');
+    });
+
+    test('globSignature tracks exactly the include/exclude set', () {
+      const initial = SearchOptions(pattern: 'foo');
+
+      expect(
+        initial.globSignature,
+        initial.copyWith(pattern: 'bar').globSignature,
+      );
+      expect(
+        initial.copyWith(includeGlobs: ['*.py']).globSignature,
+        isNot(initial.globSignature),
+      );
+      expect(
+        initial.copyWith(includeGlobs: ['*.py']).globSignature,
+        initial.copyWith(includeGlobs: ['*.py'], pattern: 'x').globSignature,
+      );
+      expect(
+        initial.copyWith(excludeGlobs: ['build/**']).globSignature,
+        isNot(initial.globSignature),
+      );
+    });
+
+    test('globFilter reports only real patterns as active', () {
+      expect(const SearchOptions().globFilter.isActive, isFalse);
+      expect(
+        const SearchOptions(includeGlobs: ['', '# note']).globFilter.isActive,
+        isFalse,
+      );
+      expect(
+        const SearchOptions(excludeGlobs: ['build/**']).globFilter.isActive,
+        isTrue,
+      );
+    });
+  });
+
   group('matchFiles', () {
     test('groups several hits on one line into ordered ranges', () {
       final files = [
@@ -109,6 +172,59 @@ void main() {
       expect(results.map((r) => r.filePath), ['/p/b.txt']);
       expect(results.first.matches.first.ranges, [(2, 8)]);
     });
+
+    test('include/exclude globs re-apply to already scanned files', () {
+      final root = Directory.systemTemp.path;
+      final pyPath = path.join(root, 'main.py');
+      final txtPath = path.join(root, 'notes.txt');
+      final buildPath = path.join(root, 'build', 'generated.py');
+      final files = [
+        (path: pyPath, content: 'needle'),
+        (path: txtPath, content: 'needle'),
+        (path: buildPath, content: 'needle'),
+      ];
+
+      final results = matchFiles(
+        files,
+        const SearchOptions(
+          pattern: 'needle',
+          includeGlobs: ['*.py'],
+          excludeGlobs: ['build/**'],
+        ),
+        scanRoot: root,
+      );
+
+      expect(results.map((r) => r.filePath), [pyPath]);
+    });
+
+    test('scopePath supplies the relative base when scanRoot is absent', () {
+      final root = Directory.systemTemp.path;
+      final pyPath = path.join(root, 'main.py');
+      final files = [
+        (path: pyPath, content: 'needle'),
+        (path: path.join(root, 'readme.md'), content: 'needle'),
+      ];
+
+      final results = matchFiles(
+        files,
+        SearchOptions(
+          pattern: 'needle',
+          includeGlobs: const ['*.py'],
+          scopePath: root,
+        ),
+      );
+
+      expect(results.map((r) => r.filePath), [pyPath]);
+    });
+
+    test('globs without any root are a programming error', () {
+      expect(
+        () => matchFiles([
+          (path: '/p/a.py', content: 'needle'),
+        ], const SearchOptions(pattern: 'needle', includeGlobs: ['*.py'])),
+        throwsArgumentError,
+      );
+    });
   });
 
   group('scanProject', () {
@@ -129,6 +245,86 @@ void main() {
 
       expect(files, hasLength(1));
       expect(files.single.content, 'a\nb\nc');
+    });
+
+    test(
+      'include/exclude globs drop candidates before they are read',
+      () async {
+        await File(path.join(temp.path, 'main.py')).writeAsString('needle');
+        await File(path.join(temp.path, 'notes.txt')).writeAsString('needle');
+        final src = Directory(path.join(temp.path, 'src', 'deep'))
+          ..createSync(recursive: true);
+        await File(path.join(src.path, 'module.py')).writeAsString('needle');
+        final build = Directory(path.join(temp.path, 'build'))..createSync();
+        await File(
+          path.join(build.path, 'generated.py'),
+        ).writeAsString('needle');
+
+        final totals = <int>[];
+        final files = await scanProject(
+          temp,
+          options: const SearchOptions(
+            includeGlobs: ['*.py'],
+            excludeGlobs: ['build/**'],
+          ),
+          onProgress: (scanned, total) => totals.add(total),
+        );
+
+        String relative(String filePath) =>
+            path.relative(filePath, from: temp.path).replaceAll('\\', '/');
+        expect(files.map((f) => relative(f.path)).toSet(), {
+          'main.py',
+          'src/deep/module.py',
+        });
+        // The progress total counts the filtered candidates, not every file the
+        // walk happened to pass.
+        expect(totals, isNotEmpty);
+        expect(totals.last, 2);
+      },
+    );
+
+    test('globs match relative to the directory actually scanned', () async {
+      final pkg = Directory(path.join(temp.path, 'pkg'))
+        ..createSync(recursive: true);
+      await File(path.join(pkg.path, 'a.py')).writeAsString('needle');
+      final deep = Directory(path.join(pkg.path, 'deep'))..createSync();
+      await File(path.join(deep.path, 'b.py')).writeAsString('needle');
+
+      final nested = await scanProject(
+        pkg,
+        options: const SearchOptions(includeGlobs: ['*.py']),
+      );
+      expect(nested, hasLength(2));
+
+      // `pkg/*.py` is anchored at the scan root, which is already `pkg` here,
+      // so it names `pkg/pkg/...` and matches nothing.
+      final anchored = await scanProject(
+        pkg,
+        options: const SearchOptions(includeGlobs: ['pkg/*.py']),
+      );
+      expect(anchored, isEmpty);
+
+      final excluding = await scanProject(
+        pkg,
+        options: const SearchOptions(excludeGlobs: ['deep/**']),
+      );
+      expect(
+        excluding.map(
+          (f) => path.relative(f.path, from: pkg.path).replaceAll('\\', '/'),
+        ),
+        ['a.py'],
+      );
+    });
+
+    test('a missing scan root yields no files instead of throwing', () async {
+      final gone = Directory(path.join(temp.path, 'gone'));
+
+      final files = await scanProject(
+        gone,
+        options: const SearchOptions(includeGlobs: ['*.py']),
+      );
+
+      expect(files, isEmpty);
     });
   });
 
@@ -164,6 +360,24 @@ void main() {
         total += file.matchCount;
       }
       expect(total, 3);
+    });
+
+    test('include/exclude globs shape which files are searched', () async {
+      await File(path.join(temp.path, 'a.py')).writeAsString('world');
+      await File(path.join(temp.path, 'b.txt')).writeAsString('world');
+      final build = Directory(path.join(temp.path, 'build'))..createSync();
+      await File(path.join(build.path, 'c.py')).writeAsString('world');
+
+      final results = await searchInDirectory(
+        temp,
+        const SearchOptions(
+          pattern: 'world',
+          includeGlobs: ['*.py'],
+          excludeGlobs: ['build/**'],
+        ),
+      );
+
+      expect(results.map((r) => path.basename(r.filePath)), ['a.py']);
     });
 
     test('skips files inside a .git directory', () async {

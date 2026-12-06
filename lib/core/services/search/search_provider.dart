@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as path;
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
 import 'package:pyrite_ide/core/services/search/search_service.dart';
 
 /// Editable query and match toggles, shared between the search bar and the
@@ -128,8 +130,8 @@ const int _maxCachedBytes = 64 << 20; // 64 MiB
 
 /// Isolate entry point: top-level so it captures nothing.
 List<FileSearchResult> _matchFilesEntry(
-  (List<ScannedFile>, SearchOptions) args,
-) => matchFiles(args.$1, args.$2);
+  (List<ScannedFile>, SearchOptions, String?) args,
+) => matchFiles(args.$1, args.$2, scanRoot: args.$3);
 
 class SearchRunner extends StateNotifier<SearchState> {
   SearchRunner(this.ref) : super(const SearchState());
@@ -139,14 +141,19 @@ class SearchRunner extends StateNotifier<SearchState> {
 
   /// Last completed project scan, reused so option toggles and keystrokes only
   /// re-match in memory. Only written when a scan finished uncancelled.
-  ({Directory root, List<ScannedFile> files})? _cache;
+  ///
+  /// [globSignature] pins the include/exclude set the snapshot was filtered
+  /// with: widening an include must re-walk, because files the old filter
+  /// dropped were never read and cannot be recovered from this cache.
+  ({Directory root, List<ScannedFile> files, String globSignature})? _cache;
 
   /// Searches [root] for the current [SearchOptions].
   ///
-  /// With a valid cache (same root, [rescan] false) this is a pure in-memory
-  /// re-match published directly — no disk access, no "running" flicker, which
-  /// is what keeps mode toggles instant. Otherwise the project is rescanned
-  /// while the previous results stay visible.
+  /// With a valid cache (same scan root and glob set, [rescan] false) this is
+  /// a pure in-memory re-match published directly — no disk access, no
+  /// "running" flicker, which is what keeps mode toggles instant. Otherwise
+  /// the project (or the scope directory) is rescanned while the previous
+  /// results stay visible.
   void runSearch(Directory? root, {bool rescan = false}) {
     if (root == null) {
       state = const SearchState(status: SearchStatus.idle);
@@ -158,17 +165,27 @@ class SearchRunner extends StateNotifier<SearchState> {
       return;
     }
 
+    final scanRoot = _resolveScanRoot(root, options.scopePath);
+
     _token?.cancelled = true;
     final token = SearchCancelToken();
     _token = token;
 
     final cache = _cache;
-    final reuseCache = !rescan && cache != null && cache.root.path == root.path;
+    final reuseCache =
+        !rescan &&
+        cache != null &&
+        path.equals(cache.root.path, scanRoot.path) &&
+        cache.globSignature == options.globSignature;
 
     if (reuseCache) {
       () async {
         try {
-          final results = await _matchOffscreen(cache.files, options);
+          final results = await _matchOffscreen(
+            cache.files,
+            options,
+            cache.root.path,
+          );
           if (!mounted || token.cancelled) return;
           _publishResults(results);
         } catch (e) {
@@ -188,7 +205,8 @@ class SearchRunner extends StateNotifier<SearchState> {
     () async {
       try {
         final files = await scanProject(
-          root,
+          scanRoot,
+          options: options,
           cancel: token,
           onProgress: (scanned, total) {
             if (!mounted) return;
@@ -205,10 +223,14 @@ class SearchRunner extends StateNotifier<SearchState> {
           cachedBytes += file.content.length;
         }
         _cache = cachedBytes <= _maxCachedBytes
-            ? (root: root, files: files)
+            ? (
+                root: scanRoot,
+                files: files,
+                globSignature: options.globSignature,
+              )
             : null;
 
-        final results = await _matchOffscreen(files, options);
+        final results = await _matchOffscreen(files, options, scanRoot.path);
         if (!mounted || token.cancelled) return;
         _publishResults(results);
       } catch (e) {
@@ -216,6 +238,28 @@ class SearchRunner extends StateNotifier<SearchState> {
         state = state.copyWith(status: SearchStatus.error, error: e.toString());
       }
     }();
+  }
+
+  /// Resolves [scopePath] into the directory to walk.
+  ///
+  /// A scope outside the workspace, or one that is the workspace itself, is
+  /// folded back to the workspace: a stray path from a stale session must not
+  /// turn a project search into a walk over an unrelated tree. Falls back with
+  /// a log line rather than silently searching the wrong place.
+  Directory _resolveScanRoot(Directory workspace, String? scopePath) {
+    if (scopePath == null || scopePath.trim().isEmpty) return workspace;
+    final workspacePath = path.normalize(workspace.path);
+    final scope = path.normalize(scopePath);
+    if (path.equals(workspacePath, scope)) return workspace;
+    if (!path.isWithin(workspacePath, scope)) {
+      AppLog.w(
+        'search',
+        'scope outside workspace, searching the workspace instead '
+            'scope=$scope workspace=$workspacePath',
+      );
+      return workspace;
+    }
+    return Directory(scope);
   }
 
   void cancel() => _token?.cancelled = true;
@@ -291,15 +335,16 @@ class SearchRunner extends StateNotifier<SearchState> {
   Future<List<FileSearchResult>> _matchOffscreen(
     List<ScannedFile> files,
     SearchOptions options,
+    String scanRoot,
   ) {
     var totalLength = 0;
     for (final file in files) {
       totalLength += file.content.length;
     }
     if (totalLength < _matchIsolateThreshold) {
-      return Future.value(matchFiles(files, options));
+      return Future.value(matchFiles(files, options, scanRoot: scanRoot));
     }
-    return compute(_matchFilesEntry, (files, options));
+    return compute(_matchFilesEntry, (files, options, scanRoot));
   }
 
   void _publishResults(List<FileSearchResult> results) {
@@ -347,11 +392,17 @@ class SearchRunner extends StateNotifier<SearchState> {
         file.path == filePath ? (path: filePath, content: normalized) : file,
       );
     }
-    _cache = (root: cache.root, files: updated);
+    _cache = (
+      root: cache.root,
+      files: updated,
+      globSignature: cache.globSignature,
+    );
 
-    final rematched = matchFiles([
-      (path: filePath, content: normalized),
-    ], options);
+    final rematched = matchFiles(
+      [(path: filePath, content: normalized)],
+      options,
+      scanRoot: cache.root.path,
+    );
     final results = <FileSearchResult>[];
     var replacedEntry = false;
     for (final result in state.results) {

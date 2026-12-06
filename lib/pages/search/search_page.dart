@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' show max;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:path/path.dart' as path;
 import 'package:pyrite_ide/core/constants/corner_radius.dart';
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
@@ -13,6 +15,7 @@ import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/services/search/glob_filter.dart';
 import 'package:pyrite_ide/core/services/search/search_provider.dart';
 import 'package:pyrite_ide/core/services/search/search_service.dart';
 import 'package:pyrite_ide/features/edit_core/lsp_location_dialog.dart';
@@ -366,11 +369,15 @@ const double _rowGap = 4;
 class _SearchBarState extends ConsumerState<_SearchBar> {
   final _queryController = TextEditingController();
   final _replaceController = TextEditingController();
+  final _includeController = TextEditingController();
+  final _excludeController = TextEditingController();
 
   /// Owned here so rebuilding the bar (every keystroke rebuilds it) never
   /// recreates the focus nodes.
   final _queryFocusNode = FocusNode();
   final _replaceFocusNode = FocusNode();
+  final _includeFocusNode = FocusNode();
+  final _excludeFocusNode = FocusNode();
 
   Timer? _debounce;
   bool _replaceMode = false;
@@ -381,6 +388,8 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
     final options = ref.read(searchOptionsProvider);
     _queryController.text = options.pattern;
     _replaceController.text = options.replaceText;
+    _includeController.text = formatGlobList(options.includeGlobs);
+    _excludeController.text = formatGlobList(options.excludeGlobs);
   }
 
   @override
@@ -388,8 +397,12 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
     _debounce?.cancel();
     _queryController.dispose();
     _replaceController.dispose();
+    _includeController.dispose();
+    _excludeController.dispose();
     _queryFocusNode.dispose();
     _replaceFocusNode.dispose();
+    _includeFocusNode.dispose();
+    _excludeFocusNode.dispose();
     super.dispose();
   }
 
@@ -425,6 +438,57 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
     _runNow();
   }
 
+  /// Glob edits change which files the walk reads, so they go through the same
+  /// debounce as the query: typing a pattern one character at a time would
+  /// otherwise re-walk the project per keystroke.
+  void _onGlobChanged(String value, {required bool include}) {
+    final globs = parseGlobList(value);
+    _updateOptions(
+      (o) => include
+          ? o.copyWith(includeGlobs: globs)
+          : o.copyWith(excludeGlobs: globs),
+    );
+    if (ref.read(searchOptionsProvider).pattern.isEmpty) return;
+    _scheduleSearch();
+  }
+
+  Future<void> _pickScope() async {
+    final workspace = ref.read(fileProvider);
+    final current = ref.read(searchOptionsProvider).scopePath;
+    final picked = await getDirectoryPath(
+      initialDirectory: current ?? workspace?.path,
+    );
+    if (picked == null || !mounted) return;
+
+    final scope = path.normalize(picked);
+    final workspacePath = workspace == null
+        ? null
+        : path.normalize(workspace.path);
+    // Searching outside the workspace would quietly turn a project search
+    // into a walk over an unrelated tree, so it is refused rather than
+    // silently widened.
+    if (workspacePath != null &&
+        !path.equals(workspacePath, scope) &&
+        !path.isWithin(workspacePath, scope)) {
+      showIdeError(
+        context,
+        translateForWidget(ref, I18nKey.searchScopeOutsideWorkspace),
+      );
+      return;
+    }
+    _setScope(path.equals(workspacePath ?? '', scope) ? null : scope);
+  }
+
+  void _setScope(String? scope) {
+    _updateOptions(
+      (o) => o.copyWith(scopePath: scope, clearScopePath: scope == null),
+    );
+    if (ref.read(searchOptionsProvider).pattern.isEmpty) return;
+    // A scope change changes the walk itself, not just the matching, so it
+    // runs immediately instead of waiting out the typing debounce.
+    _runNow();
+  }
+
   void _close() {
     if (_replaceMode) {
       setState(() => _replaceMode = false);
@@ -447,6 +511,14 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
     final options = ref.watch(searchOptionsProvider);
     final searchState = ref.watch(searchRunnerProvider);
     final totalMatches = searchState.flatMatches.length;
+
+    // A scope belongs to the workspace it was picked in; switching projects
+    // must not keep searching inside the previous one's subtree.
+    ref.listen<Directory?>(fileProvider, (previous, next) {
+      if (previous?.path == next?.path) return;
+      if (ref.read(searchOptionsProvider).scopePath == null) return;
+      _setScope(null);
+    });
 
     String tr(I18nKey key) => translateForWidget(ref, key);
 
@@ -596,6 +668,104 @@ class _SearchBarState extends ConsumerState<_SearchBar> {
                   ),
                 ],
               ),
+            const SizedBox(height: _rowGap),
+            Row(
+              children: [
+                const SizedBox(width: _iconButtonSize + 4),
+                Icon(Icons.filter_alt_outlined, size: 16, color: foreground),
+                const SizedBox(width: _barGap),
+                Expanded(
+                  child: _field(
+                    controller: _includeController,
+                    focusNode: _includeFocusNode,
+                    hintText: tr(I18nKey.searchIncludeHint),
+                    foreground: foreground,
+                    fillColor: fieldColor,
+                    onChanged: (value) => _onGlobChanged(value, include: true),
+                    onSubmitted: (_) => _runNow(),
+                  ),
+                ),
+                const SizedBox(width: _barGap),
+                Expanded(
+                  child: _field(
+                    controller: _excludeController,
+                    focusNode: _excludeFocusNode,
+                    hintText: tr(I18nKey.searchExcludeHint),
+                    foreground: foreground,
+                    fillColor: fieldColor,
+                    onChanged: (value) => _onGlobChanged(value, include: false),
+                    onSubmitted: (_) => _runNow(),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: _rowGap),
+            Row(
+              children: [
+                const SizedBox(width: _iconButtonSize + 4),
+                Flexible(child: _scopeButton(options, foreground, tr)),
+                if (options.scopePath != null)
+                  _BarIconButton(
+                    icon: Icons.close,
+                    tooltip: tr(I18nKey.searchScopeClear),
+                    foreground: foreground,
+                    onPressed: () => _setScope(null),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The scope selector: shows which directory the walk starts from and opens
+  /// a folder picker on tap.
+  ///
+  /// The label is the path relative to the workspace, so a subfolder in a deep
+  /// checkout does not push the controls off screen.
+  Widget _scopeButton(
+    SearchOptions options,
+    Color foreground,
+    String Function(I18nKey) tr,
+  ) {
+    final scope = options.scopePath;
+    final root = ref.read(fileProvider);
+    final String label;
+    if (scope == null || root == null) {
+      label = scope ?? tr(I18nKey.searchScopeProject);
+    } else {
+      final relative = path
+          .relative(scope, from: root.path)
+          .replaceAll('\\', '/');
+      label = relative == '.' ? tr(I18nKey.searchScopeProject) : relative;
+    }
+
+    return TooltipAnchor(
+      message: tr(I18nKey.searchScopeTooltip),
+      child: TextButton(
+        onPressed: _pickScope,
+        style: TextButton.styleFrom(
+          foregroundColor: foreground.withAlpha(205),
+          minimumSize: const Size(0, _fieldHeight),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: const TextStyle(fontSize: 12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              scope == null
+                  ? Icons.folder_outlined
+                  : Icons.folder_open_outlined,
+              size: 15,
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            const Icon(Icons.expand_more, size: 15),
           ],
         ),
       ),

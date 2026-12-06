@@ -1725,6 +1725,15 @@ enum I18nKey {
     '将在 {files} 个文件中替换 {matches} 处匹配。此操作会直接写回磁盘，且不可撤销。',
   ),
   searchReplaceDone('search.replace_done', '已替换 {matches} 处'),
+  searchIncludeHint('search.include_hint', '包含：*.py, src/**（逗号分隔）'),
+  searchExcludeHint('search.exclude_hint', '排除：build/**, *.g.dart（逗号分隔）'),
+  searchScopeTooltip('search.scope.tooltip', '搜索范围'),
+  searchScopeProject('search.scope.project', '整个项目'),
+  searchScopeClear('search.scope.clear', '清除搜索范围'),
+  searchScopeOutsideWorkspace(
+    'search.scope.outside_workspace',
+    '搜索范围必须在当前项目目录内。',
+  ),
 
   // ── Git：操作结果、错误与状态标签 ──
   gitMessageOpenFolderFirst('git.message.open_folder_first', '请先打开一个本地文件夹。'),
