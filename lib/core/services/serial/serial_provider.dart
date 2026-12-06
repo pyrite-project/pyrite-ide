@@ -14,6 +14,7 @@ import 'package:pyrite_ide/core/services/serial/device_status_provider.dart';
 import 'package:pyrite_ide/core/services/serial/hardware_reset_provider.dart';
 import 'package:pyrite_ide/core/services/serial/port_catalog/serial_port_catalog.dart';
 import 'package:pyrite_ide/core/services/serial/serial_session_registry.dart';
+import 'package:pyrite_ide/core/services/settings.dart';
 
 final DynamicLibrary? _kernel32 = Platform.isWindows
     ? DynamicLibrary.open('kernel32.dll')
@@ -38,6 +39,25 @@ final _closeHandle = _kernel32
 
 final _getLastError = _kernel32
     ?.lookupFunction<Uint32 Function(), int Function()>('GetLastError');
+
+/// Whether a line-status report shows the device dropping off the port.
+///
+/// Only DSR and DCD can indicate a powered board disappearing; CTS and RI
+/// carry flow-control and ring information that many USB bridges never drive.
+/// A first report has no [previous] baseline and is never a drop: those bridges
+/// report every line low from the start, so treating that as loss would
+/// disconnect a board the moment it is plugged in. Only a line that was
+/// observed high and has now fallen counts.
+bool signalIndicatesLoss(
+  Map<String, bool>? previous,
+  Map<String, bool> current,
+) {
+  if (previous == null) return false;
+  for (final line in const ['DSR', 'DCD']) {
+    if (previous[line] == true && current[line] == false) return true;
+  }
+  return false;
+}
 
 /// Creates the native transport for each open attempt. Tests override it to
 /// stand in for the OS serial port.
@@ -73,6 +93,13 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
   /// sites would gain nothing a session registry does not already provide.
   final SerialSessionRegistry sessions = SerialSessionRegistry();
 
+  /// Last modem-line state reported for each open port.
+  ///
+  /// Kept per path because flserial events carry no port identity; the
+  /// subscription that carries them knows which port it belongs to. Entries
+  /// are dropped as soon as their session closes (see [_onSessionsChanged]).
+  final Map<String, Map<String, bool>> _lineStatusBaselines = {};
+
   SerialNotifier(Ref ref) : super(ref, const SerialProviderState()) {
     sessions.addListener(_onSessionsChanged);
   }
@@ -83,6 +110,13 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
   /// clear `isConnected`, otherwise every device operation would keep waiting
   /// on a handle that no longer exists.
   void _onSessionsChanged() {
+    // A closed port must not leave a stale high-level baseline behind: the
+    // next device on that path may be a different board whose first report
+    // already reads low, and a high-to-low edge across sessions would be a
+    // fabricated unplug.
+    _lineStatusBaselines.removeWhere(
+      (portPath, _) => sessions.sessionForPort(portPath) == null,
+    );
     final active = sessions.activeSession;
     if (active == null) {
       _serial = null;
@@ -277,13 +311,59 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
           handleData(event.data as Uint8List);
         }
       case SerialEventType.lineStatusChanged:
-        break;
+        _handleLineStatus(portPath, event.data);
       case SerialEventType.error:
         AppLog.e('serial', 'transport error on $portPath', error: event.data);
         if (session != null) {
           unawaited(_handleTransportLost(session));
         }
     }
+  }
+
+  /// Consumes one modem-line report for [portPath] when signal detection is on.
+  ///
+  /// The switch used to be inert. Turning it off must keep the old behaviour:
+  /// the event is not consumed, no baseline is kept and no session is closed.
+  /// When enabled, the report is compared against this port's previous state
+  /// and only a DSR/DCD high-to-low edge drops the session, which is the only
+  /// edge a powered USB bridge produces when its board goes away.
+  void _handleLineStatus(String portPath, Object? data) {
+    if (data is! Map) return;
+    final status = <String, bool>{};
+    for (final entry in data.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is String && value is bool) status[key] = value;
+    }
+    if (status.isEmpty) return;
+
+    if (!ref.read(enableSignalDetection)) {
+      // Start from a fresh observation when the switch is turned back on
+      // rather than replaying a transition that happened while it was off.
+      _lineStatusBaselines.remove(portPath);
+      return;
+    }
+
+    final session = sessions.sessionForPort(portPath);
+    if (session == null) {
+      _lineStatusBaselines.remove(portPath);
+      return;
+    }
+    final previous = _lineStatusBaselines[portPath];
+    _lineStatusBaselines[portPath] = Map<String, bool>.unmodifiable(status);
+    if (!signalIndicatesLoss(previous, status)) return;
+
+    final droppedLine = previous!['DSR'] == true && status['DSR'] == false
+        ? 'DSR'
+        : 'DCD';
+    AppLog.w(
+      'serial',
+      'signal line $droppedLine dropped on $portPath; '
+          'treating the device as disconnected',
+    );
+    // Use the session the event came from, not the active one: a background
+    // board losing DSR must not take the active board down with it.
+    unawaited(_handleTransportLost(session));
   }
 
   /// Drops the one session whose transport went away.
