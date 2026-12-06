@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
+import 'package:pyrite_ide/core/constants/app_version.dart';
 import 'package:pyrite_ide/core/constants/corner_radius.dart';
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
@@ -50,6 +51,10 @@ class About extends ConsumerWidget {
             ),
           ),
           const Hero(tag: "app_name", child: TextDisplayMedium("PyriteIDE")),
+          Padding(
+            padding: const EdgeInsets.only(top: 4.0),
+            child: TextBodySmall("v$kAppVersionName", color: Colors.white70),
+          ),
         ],
       ),
       Hero(
@@ -603,6 +608,11 @@ class FeatureCrossPlatform extends StatelessWidget {
               icon: Icons.info_outline,
               title: I18nKey.aboutSystemVersion,
               subtitle: Platform.operatingSystemVersion,
+            ),
+            _InfoTile(
+              icon: Icons.tag,
+              title: I18nKey.aboutAppVersion,
+              subtitle: kAppVersion,
             ),
           ],
         ),

@@ -1593,6 +1593,7 @@ enum I18nKey {
   aboutPlatformCapability('about.cross_platform.capability.title', '平台能力'),
   aboutOperatingSystem('about.cross_platform.os', '操作系统'),
   aboutSystemVersion('about.cross_platform.system_version', '系统版本'),
+  aboutAppVersion('about.cross_platform.app_version', '应用版本'),
   aboutDesignPrinciples('about.cross_platform.design_principles.title', '设计原则'),
   aboutOneWorkflow('about.cross_platform.one_workflow.title', '同一工作流，多端呈现'),
   aboutOneWorkflowSubtitle(
