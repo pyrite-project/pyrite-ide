@@ -58,10 +58,10 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ; The Flutter Windows runner and the bundled Python runtime are x64 only.
-; `x64` is understood by every Inno Setup 6.x release; the newer
-; `x64compatible` spelling would tie the build to 6.3 and later.
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+; Use `x64compatible` (Inno Setup 6.3+): plain `x64` is deprecated and warns,
+; and this spelling also covers ARM64 Windows, where x64 runs emulated.
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 ; README promises Windows 10 1607 (build 14393) and newer.
 MinVersion=10.0.14393
 
