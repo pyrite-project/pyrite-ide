@@ -678,6 +678,27 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                   ],
                 ),
               ),
+              // The combination is a hint, not a control: it shrinks with the
+              // dialog so a long "Ctrl+Alt+Shift+…" cannot push the title out
+              // on a narrow window.
+              if (entry.shortcut case final shortcut? when shortcut.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 12),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * 0.2,
+                    ),
+                    child: Text(
+                      shortcut,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontFamily: 'monospace',
+                        color: muted ?? theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
               if (_executingId == entry.id)
                 const SizedBox(
                   width: 14,

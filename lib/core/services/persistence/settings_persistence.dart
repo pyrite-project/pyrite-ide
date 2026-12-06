@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pyrite_ide/core/models/settings.dart';
 import 'package:pyrite_ide/core/models/terminal_appearance.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 
 class SettingsPersistedData {
   final String editorTextFont;
@@ -75,6 +76,15 @@ class SettingsPersistedData {
 
   /// Ordering of both file trees: `name` or `type`.
   final String fileSortMode;
+
+  /// User-recorded keyboard combinations, keyed by `KeybindingAction.id`.
+  final Map<String, String> shortcuts;
+
+  /// The pre-registry spelling of the confirm / cancel keys.
+  ///
+  /// Still written so rolling back to an older build keeps the user's two
+  /// shortcuts, and still read on the way in (see [SettingsPersistedData.
+  /// fromJson]) so upgrading from an older build keeps them too.
   final String confirmShortcut;
   final String cancelShortcut;
   final String webReplHost;
@@ -145,6 +155,7 @@ class SettingsPersistedData {
     this.useMaterialContextMenu = true,
     this.uploadConfirmStyle = 'toolbar',
     this.fileSortMode = 'name',
+    this.shortcuts = const {},
     this.confirmShortcut = 'Ctrl+Enter',
     this.cancelShortcut = 'Esc',
     this.webReplHost = '',
@@ -216,6 +227,7 @@ class SettingsPersistedData {
     'useMaterialContextMenu': useMaterialContextMenu,
     'uploadConfirmStyle': uploadConfirmStyle,
     'fileSortMode': fileSortMode,
+    'shortcuts': shortcuts,
     'confirmShortcut': confirmShortcut,
     'cancelShortcut': cancelShortcut,
     'webReplHost': webReplHost,
@@ -315,6 +327,7 @@ class SettingsPersistedData {
     useMaterialContextMenu: json['useMaterialContextMenu'] as bool? ?? true,
     uploadConfirmStyle: json['uploadConfirmStyle'] as String? ?? 'toolbar',
     fileSortMode: json['fileSortMode'] as String? ?? 'name',
+    shortcuts: _keybindingOverrides(json),
     confirmShortcut: json['confirmShortcut'] as String? ?? 'Ctrl+Enter',
     cancelShortcut: json['cancelShortcut'] as String? ?? 'Esc',
     webReplHost: json['webReplHost'] as String? ?? '',
@@ -339,6 +352,42 @@ class SettingsPersistedData {
     hardwareResetStrategy:
         json['hardwareResetStrategy'] as String? ?? 'disabled',
   );
+
+  /// Reads the recorded keybindings, folding in the pre-registry fields.
+  ///
+  /// Builds before the registry stored exactly two shortcuts as
+  /// `confirmShortcut` / `cancelShortcut`. Those become overrides for
+  /// `dialog.confirm` / `dialog.cancel`, but only when they actually differ
+  /// from the default: every settings.json written by an older build carries
+  /// both fields, and promoting a default to an explicit override would make
+  /// "restore defaults" look like it did nothing. The `shortcuts` map wins
+  /// when it already names the action, which is what a build writing both
+  /// fields produces.
+  static Map<String, String> _keybindingOverrides(Map<String, dynamic> json) {
+    final overrides = <String, String>{};
+    final stored = json['shortcuts'];
+    if (stored is Map) {
+      for (final entry in stored.entries) {
+        final id = entry.key?.toString();
+        final value = entry.value?.toString();
+        if (id == null || id.isEmpty || value == null || value.isEmpty) {
+          continue;
+        }
+        overrides[id] = value;
+      }
+    }
+    void migrate(String jsonKey, KeybindingAction action) {
+      if (overrides.containsKey(action.id)) return;
+      final legacy = json[jsonKey] as String?;
+      if (legacy == null || legacy.trim().isEmpty) return;
+      if (legacy.trim() == action.defaultValue) return;
+      overrides[action.id] = legacy.trim();
+    }
+
+    migrate('confirmShortcut', KeybindingAction.dialogConfirm);
+    migrate('cancelShortcut', KeybindingAction.dialogCancel);
+    return overrides;
+  }
 
   static String _legacyInterpreterVirtualEnvironment(String interpreter) {
     final match = RegExp(

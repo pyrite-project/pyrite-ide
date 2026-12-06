@@ -315,6 +315,13 @@ class PersistedData {
 
   /// Ordering of both file trees: `name` or `type`.
   final String fileSortMode;
+
+  /// User-recorded keyboard combinations, keyed by `KeybindingAction.id`.
+  ///
+  /// Only overrides are stored: an action absent from the map uses its
+  /// platform default, so a default the IDE improves later reaches everyone
+  /// who never rebound that action.
+  final Map<String, String> shortcuts;
   final String confirmShortcut;
   final String cancelShortcut;
   final String webReplHost;
@@ -408,6 +415,7 @@ class PersistedData {
     this.useMaterialContextMenu = true,
     this.uploadConfirmStyle = 'toolbar',
     this.fileSortMode = 'name',
+    this.shortcuts = const {},
     this.confirmShortcut = 'Ctrl+Enter',
     this.cancelShortcut = 'Esc',
     this.webReplHost = '',

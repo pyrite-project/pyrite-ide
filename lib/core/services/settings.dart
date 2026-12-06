@@ -214,18 +214,10 @@ StateProvider<String> uploadConfirmStyleProvider = StateProvider<String>(
   (ref) => "toolbar",
 );
 
-const Map<String, String> defaultShortcuts = {
-  'confirm': 'Ctrl+Enter',
-  'cancel': 'Esc',
-};
-
-StateProvider<String> confirmShortcutProvider = StateProvider<String>(
-  (ref) => defaultShortcuts['confirm']!,
-);
-
-StateProvider<String> cancelShortcutProvider = StateProvider<String>(
-  (ref) => defaultShortcuts['cancel']!,
-);
+// Confirm / cancel used to live here as two standalone providers. They are now
+// rows in the shared keybinding registry (`services/keybindings.dart`) like
+// every other rebindable action, so the settings page, the recorder and the
+// bindings themselves cannot disagree about what the keys are.
 
 StateProvider<String> webReplHost = StateProvider<String>((ref) => '');
 StateProvider<int> webReplPort = StateProvider<int>((ref) => 8266);

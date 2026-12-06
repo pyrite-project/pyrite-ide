@@ -2,6 +2,8 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
 
 /// Whether the platform's primary editor modifier is Command (Apple platforms)
 /// instead of Control.
@@ -64,30 +66,43 @@ String findWholeWordShortcutLabel() => _findOptionShortcutLabel('W');
 
 String findRegexShortcutLabel() => _findOptionShortcutLabel('R');
 
-String findShortcutLabel() => usesCommandShortcut ? 'Cmd+F' : 'Ctrl+F';
+String findShortcutLabel() => _defaultLabel(KeybindingAction.editorFind);
 
-String replaceShortcutLabel() => usesCommandShortcut ? 'Cmd+Alt+H' : 'Ctrl+H';
+String replaceShortcutLabel() => _defaultLabel(KeybindingAction.editorReplace);
 
-String toggleCommentShortcutLabel() => usesCommandShortcut ? 'Cmd+/' : 'Ctrl+/';
+String toggleCommentShortcutLabel() =>
+    _defaultLabel(KeybindingAction.editorToggleComment);
+
+/// The label for [action] with no user overrides applied.
+///
+/// Callers without a `Ref` (or with one they cannot watch, such as a menu
+/// built outside a provider scope) still get the platform default rather than
+/// a hand-written copy of it. Widgets that can watch the store should call
+/// [bindingLabel] so a recorded combination shows up in their menus too.
+String _defaultLabel(KeybindingAction action) =>
+    keybindingLabel(const <String, String>{}, action);
 
 /// Labels for the workspace-level shortcuts the command palette and menus
-/// advertise. The bindings themselves live in `FunctionPage`; keeping the
-/// spelling here means a menu and its tooltip cannot drift apart.
+/// advertise. The bindings themselves live in [KeybindingAction]; keeping the
+/// spelling derived from the same table means a menu and its tooltip cannot
+/// drift apart.
 String commandPaletteShortcutLabel() =>
-    usesCommandShortcut ? 'Cmd+Shift+P' : 'Ctrl+Shift+P';
+    _defaultLabel(KeybindingAction.workspaceCommandPalette);
 
-String quickOpenShortcutLabel() => usesCommandShortcut ? 'Cmd+P' : 'Ctrl+P';
+String quickOpenShortcutLabel() =>
+    _defaultLabel(KeybindingAction.workspaceQuickOpen);
 
 String reopenClosedTabShortcutLabel() =>
-    usesCommandShortcut ? 'Cmd+Shift+T' : 'Ctrl+Shift+T';
+    _defaultLabel(KeybindingAction.workspaceReopenClosedTab);
 
-String splitEditorShortcutLabel() => usesCommandShortcut ? 'Cmd+\\' : 'Ctrl+\\';
+String splitEditorShortcutLabel() =>
+    _defaultLabel(KeybindingAction.workspaceSplitRight);
 
 String splitEditorDownShortcutLabel() =>
-    usesCommandShortcut ? 'Cmd+Shift+\\' : 'Ctrl+Shift+\\';
+    _defaultLabel(KeybindingAction.workspaceSplitDown);
 
 String closeEditorGroupShortcutLabel() =>
-    usesCommandShortcut ? 'Cmd+Alt+W' : 'Ctrl+Alt+W';
+    _defaultLabel(KeybindingAction.workspaceCloseEditorGroup);
 
 /// Labels for the editor shortcuts that are registered inline in
 /// `EditCore.build` rather than through [CodeForgeKeyboardShortcuts].
@@ -148,16 +163,17 @@ SingleActivator? stringToActivator(String str) {
       parts.remove('Command') ||
       parts.remove('command');
   if (parts.isEmpty) {
-    debugPrint(
-      'shortcut_utils: ignored shortcut "$str" because it names no key',
+    AppLog.w(
+      'shortcut_utils',
+      'ignored shortcut "$str" because it names no key',
     );
     return null;
   }
   final key = _resolveKey(parts.last);
   if (key == null) {
-    debugPrint(
-      'shortcut_utils: ignored shortcut "$str" because '
-      '"${parts.last}" is not a known key name',
+    AppLog.w(
+      'shortcut_utils',
+      'ignored shortcut "$str" because "${parts.last}" is not a known key name',
     );
     return null;
   }
@@ -196,6 +212,11 @@ final Map<LogicalKeyboardKey, String> _namedKeys = {
   LogicalKeyboardKey.pageUp: 'PageUp',
   LogicalKeyboardKey.pageDown: 'PageDown',
   LogicalKeyboardKey.insert: 'Insert',
+  // Punctuation keys whose `keyLabel` is the bare character: without an entry
+  // here `Ctrl+/` recorded by the settings page parsed back as "not a known
+  // key name" and the binding silently fell back to the default.
+  LogicalKeyboardKey.slash: '/',
+  LogicalKeyboardKey.backslash: '\\',
 };
 
 /// Spellings [_resolveKey] accepts beyond the lowercase canonical names in
@@ -203,6 +224,8 @@ final Map<LogicalKeyboardKey, String> _namedKeys = {
 const Map<String, LogicalKeyboardKey> _keyNameAliases = {
   'escape': LogicalKeyboardKey.escape,
   'del': LogicalKeyboardKey.delete,
+  'slash': LogicalKeyboardKey.slash,
+  'backslash': LogicalKeyboardKey.backslash,
 };
 
 String _keyLabel(LogicalKeyboardKey key) => _namedKeys[key] ?? key.keyLabel;

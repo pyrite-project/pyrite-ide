@@ -28,6 +28,7 @@ import 'package:pyrite_ide/core/services/file/file_ops.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/search/search_provider.dart';
 import 'package:pyrite_ide/core/services/search/search_service.dart';
@@ -140,46 +141,13 @@ class _EditCoreState extends ConsumerState<EditCore> {
     final pendingDownload = ref.watch(
       pendingDownloadProviderMap[widget.file.path]!,
     );
-    final confirmAct = ref.watch(confirmShortcutProvider);
-    final cancelAct = ref.watch(cancelShortcutProvider);
+    final overrides = ref.watch(keybindingStoreProvider);
 
+    // Keys the registry does not own: the LSP navigation keys, go-to-line and
+    // the find-option toggles. Every user-configurable action is added below,
+    // after these, so a recorded combination wins over a legacy binding it
+    // happens to collide with.
     final bindings = <ShortcutActivator, VoidCallback>{
-      SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
-        saveFile(context, ref);
-      },
-      SingleActivator(LogicalKeyboardKey.keyS, meta: true): () {
-        saveFile(context, ref);
-      },
-      SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true): () {
-        ref.read(fileProvider.notifier).saveCurrentFileAs();
-      },
-      SingleActivator(LogicalKeyboardKey.keyS, meta: true, shift: true): () {
-        ref.read(fileProvider.notifier).saveCurrentFileAs();
-      },
-      SingleActivator(LogicalKeyboardKey.keyN, control: true): () {
-        ref.read(tabbedViewControllerProvider.notifier).createFile();
-      },
-      SingleActivator(LogicalKeyboardKey.keyN, meta: true): () {
-        ref.read(tabbedViewControllerProvider.notifier).createFile();
-      },
-      SingleActivator(LogicalKeyboardKey.keyO, control: true): () {
-        ref.read(tabbedViewControllerProvider.notifier).openFile(context);
-      },
-      SingleActivator(LogicalKeyboardKey.keyO, meta: true): () {
-        ref.read(tabbedViewControllerProvider.notifier).openFile(context);
-      },
-      SingleActivator(LogicalKeyboardKey.keyU, control: true): () {
-        ref.read(fileProvider.notifier).uploadSelectedLocalFileItem(context);
-      },
-      SingleActivator(LogicalKeyboardKey.keyU, meta: true): () {
-        ref.read(fileProvider.notifier).uploadSelectedLocalFileItem(context);
-      },
-      SingleActivator(LogicalKeyboardKey.keyR, control: true): () {
-        runCurrentFile(context, ref);
-      },
-      SingleActivator(LogicalKeyboardKey.keyR, meta: true): () {
-        runCurrentFile(context, ref);
-      },
       SingleActivator(LogicalKeyboardKey.f12): () {
         _goToDefinition(context, ref);
       },
@@ -228,11 +196,6 @@ class _EditCoreState extends ConsumerState<EditCore> {
       SingleActivator(LogicalKeyboardKey.f3, shift: true): () {
         _findController.previous();
       },
-      for (final activator in findActivators()) activator: _openFind,
-      for (final activator in replaceActivators())
-        activator: () {
-          _openFind(replace: true);
-        },
       // Find options also toggle from the code area while the find bar is
       // open, as in VS Code.
       for (final (option, activators) in [
@@ -246,22 +209,42 @@ class _EditCoreState extends ConsumerState<EditCore> {
               _toggleFindOption(_findController, option);
             }
           },
-      for (final activator in toggleCommentActivators())
-        activator: _toggleLineComment,
     };
 
+    void bind(KeybindingAction action, VoidCallback callback) {
+      for (final activator in keybindingActivators(overrides, action)) {
+        bindings[activator] = callback;
+      }
+    }
+
+    bind(KeybindingAction.editorSave, () => saveFile(context, ref));
+    bind(
+      KeybindingAction.editorSaveAs,
+      () => ref.read(fileProvider.notifier).saveCurrentFileAs(),
+    );
+    bind(
+      KeybindingAction.editorNewFile,
+      () => ref.read(tabbedViewControllerProvider.notifier).createFile(),
+    );
+    bind(
+      KeybindingAction.editorOpenFile,
+      () => ref.read(tabbedViewControllerProvider.notifier).openFile(context),
+    );
+    bind(
+      KeybindingAction.editorUploadFile,
+      () =>
+          ref.read(fileProvider.notifier).uploadSelectedLocalFileItem(context),
+    );
+    bind(KeybindingAction.editorRun, () => runCurrentFile(context, ref));
+    bind(KeybindingAction.editorFind, _openFind);
+    bind(KeybindingAction.editorReplace, () => _openFind(replace: true));
+    bind(KeybindingAction.editorToggleComment, _toggleLineComment);
+
     if (pending != null || pendingDownload != null) {
-      // A recording that cannot be parsed is dropped rather than bound to a
-      // wrong key, so the confirm action stays unreachable instead of firing
-      // on Enter.
-      final confirmActivator = stringToActivator(confirmAct);
-      if (confirmActivator != null) {
-        bindings[confirmActivator] = () => _handleConfirm(context, ref);
-      }
-      final cancelActivator = stringToActivator(cancelAct);
-      if (cancelActivator != null) {
-        bindings[cancelActivator] = () => _handleCancel(context, ref);
-      }
+      // Only while a transfer is waiting: binding Enter and Esc for the whole
+      // session would swallow both keys in the editor.
+      bind(KeybindingAction.dialogConfirm, () => _handleConfirm(context, ref));
+      bind(KeybindingAction.dialogCancel, () => _handleCancel(context, ref));
     }
 
     return Focus(
@@ -532,13 +515,13 @@ class _EditCoreState extends ConsumerState<EditCore> {
     final items = <CustomContextMenu>[
       CustomContextMenu(
         label: translateForWidget(ref, I18nKey.editorMenuSearch),
-        description: findShortcutLabel(),
+        description: bindingLabel(ref, KeybindingAction.editorFind.id),
         icon: Icons.search,
         onPress: _openFind,
       ),
       CustomContextMenu(
         label: translateForWidget(ref, I18nKey.editorMenuToggleComment),
-        description: toggleCommentShortcutLabel(),
+        description: bindingLabel(ref, KeybindingAction.editorToggleComment.id),
         icon: Icons.comment_outlined,
         onPress: _toggleLineComment,
       ),

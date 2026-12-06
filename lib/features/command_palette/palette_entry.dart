@@ -33,6 +33,7 @@ class PaletteEntry {
     required this.title,
     required this.category,
     this.subtitle,
+    this.shortcut,
     this.keywords = const <String>[],
     this.enabled = true,
     this.icon,
@@ -48,6 +49,14 @@ class PaletteEntry {
 
   /// Optional second line, e.g. a file's project-relative path.
   final String? subtitle;
+
+  /// Keyboard combination that runs this entry, already formatted for the
+  /// platform (e.g. `Cmd+S`).
+  ///
+  /// Read from the keybinding registry when the entry is built, so a rebound
+  /// action shows its new combination here instead of the one it shipped with.
+  /// Null when the action has no binding, and then nothing is drawn.
+  final String? shortcut;
 
   final PaletteCategory category;
 
@@ -76,6 +85,7 @@ class PaletteEntry {
     String? id,
     String? title,
     String? subtitle,
+    String? shortcut,
     PaletteCategory? category,
     List<String>? keywords,
     bool? enabled,
@@ -86,6 +96,7 @@ class PaletteEntry {
     id: id ?? this.id,
     title: title ?? this.title,
     subtitle: subtitle ?? this.subtitle,
+    shortcut: shortcut ?? this.shortcut,
     category: category ?? this.category,
     keywords: keywords ?? this.keywords,
     enabled: enabled ?? this.enabled,

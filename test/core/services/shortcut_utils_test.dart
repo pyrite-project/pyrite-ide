@@ -113,6 +113,23 @@ void main() {
       }
     });
 
+    test('roundtrips punctuation keys recorded by the recorder', () {
+      for (final key in <LogicalKeyboardKey>[
+        LogicalKeyboardKey.slash,
+        LogicalKeyboardKey.backslash,
+      ]) {
+        final original = SingleActivator(key, control: true);
+        final restored = stringToActivator(activatorToString(original));
+        expect(restored, isNotNull, reason: 'failed for $key');
+        expect(restored!.trigger, original.trigger, reason: 'failed for $key');
+      }
+      expect(stringToActivator('Ctrl+/')!.trigger, LogicalKeyboardKey.slash);
+      expect(
+        stringToActivator('Ctrl+\\')!.trigger,
+        LogicalKeyboardKey.backslash,
+      );
+    });
+
     test('returns null for an unknown key instead of Enter', () {
       expect(stringToActivator('Ctrl+F13'), isNull);
       expect(stringToActivator('Ctrl+MediaPlayPause'), isNull);

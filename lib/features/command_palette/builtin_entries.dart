@@ -12,6 +12,7 @@ import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 import 'package:pyrite_ide/core/services/search/project_file_index.dart';
 import 'package:pyrite_ide/features/command_palette/palette_entry.dart';
 import 'package:pyrite_ide/shared/tabbed_view/unsaved_tab_guard.dart';
@@ -83,6 +84,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.file.new',
       title: tr(I18nKey.menuNewFile),
+      shortcut: bindingLabel(ref, KeybindingAction.editorNewFile.id),
       category: PaletteCategory.command,
       icon: Icons.note_add_outlined,
       onSelect: (context, ref) async {
@@ -92,6 +94,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.file.open',
       title: tr(I18nKey.menuOpenFile),
+      shortcut: bindingLabel(ref, KeybindingAction.editorOpenFile.id),
       category: PaletteCategory.command,
       icon: Icons.file_open_outlined,
       onSelect: (context, ref) async {
@@ -110,6 +113,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.file.save',
       title: tr(I18nKey.menuSaveCurrentFile),
+      shortcut: bindingLabel(ref, KeybindingAction.editorSave.id),
       category: PaletteCategory.command,
       icon: Icons.save_outlined,
       onSelect: (context, ref) async {
@@ -119,6 +123,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.file.save_as',
       title: tr(I18nKey.menuSaveCurrentFileAs),
+      shortcut: bindingLabel(ref, KeybindingAction.editorSaveAs.id),
       category: PaletteCategory.command,
       icon: Icons.save_as_outlined,
       onSelect: (context, ref) async {
@@ -137,6 +142,10 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
       PaletteEntry(
         id: 'builtin.file.reopen_tab',
         title: tr(I18nKey.menuReopenClosedTab),
+        shortcut: bindingLabel(
+          ref,
+          KeybindingAction.workspaceReopenClosedTab.id,
+        ),
         category: PaletteCategory.command,
         icon: Icons.restore_outlined,
         onSelect: hooks.reopenLastClosedTab,
@@ -164,6 +173,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.view.split_right',
       title: tr(I18nKey.menuSplitRight),
+      shortcut: bindingLabel(ref, KeybindingAction.workspaceSplitRight.id),
       category: PaletteCategory.command,
       icon: Icons.vertical_split_outlined,
       enabled: canSplit,
@@ -172,6 +182,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.view.split_down',
       title: tr(I18nKey.menuSplitDown),
+      shortcut: bindingLabel(ref, KeybindingAction.workspaceSplitDown.id),
       category: PaletteCategory.command,
       icon: Icons.horizontal_split_outlined,
       enabled: canSplit,
@@ -180,6 +191,10 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     PaletteEntry(
       id: 'builtin.view.close_group',
       title: tr(I18nKey.menuCloseGroup),
+      shortcut: bindingLabel(
+        ref,
+        KeybindingAction.workspaceCloseEditorGroup.id,
+      ),
       category: PaletteCategory.command,
       icon: Icons.close_fullscreen_outlined,
       enabled: hooks.closeEditorGroup != null && layout.controllers.length > 1,

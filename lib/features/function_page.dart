@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:code_forge/code_forge.dart' show CodeForgeController;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as path;
@@ -38,11 +37,11 @@ import 'package:pyrite_ide/core/services/file/file_ops.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
 import 'package:pyrite_ide/core/services/git/git_status_summary_provider.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/output/ide_output_log.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
 import 'package:pyrite_ide/core/services/settings.dart';
-import 'package:pyrite_ide/core/services/shortcut_utils.dart';
 import 'package:pyrite_ide/core/services/status_bar/running_operation_provider.dart';
 import 'package:pyrite_ide/core/services/status_bar/status_bar_registry.dart';
 import 'package:pyrite_ide/core/services/workspace_pane.dart';
@@ -711,75 +710,43 @@ class _WorkspaceShortcuts extends ConsumerWidget {
       );
     }
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        // Commands: Cmd/Ctrl+Shift+P.
-        const SingleActivator(
-          LogicalKeyboardKey.keyP,
-          meta: true,
-          shift: true,
-        ): () =>
-            openPalette(PaletteLaunchMode.commands),
-        const SingleActivator(
-          LogicalKeyboardKey.keyP,
-          control: true,
-          shift: true,
-        ): () =>
-            openPalette(PaletteLaunchMode.commands),
-        // Quick open: Cmd/Ctrl+P.
-        const SingleActivator(LogicalKeyboardKey.keyP, meta: true): () =>
-            openPalette(PaletteLaunchMode.files),
-        const SingleActivator(LogicalKeyboardKey.keyP, control: true): () =>
-            openPalette(PaletteLaunchMode.files),
-        // Reopen the last closed tab.
-        const SingleActivator(
-          LogicalKeyboardKey.keyT,
-          meta: true,
-          shift: true,
-        ): () =>
-            unawaited(reopenClosedEditorTab(context, ref)),
-        const SingleActivator(
-          LogicalKeyboardKey.keyT,
-          control: true,
-          shift: true,
-        ): () =>
-            unawaited(reopenClosedEditorTab(context, ref)),
-        // Split the editor group right / down.
-        const SingleActivator(LogicalKeyboardKey.backslash, meta: true): () =>
-            splitActiveEditor(ref, PaneEdge.right),
-        const SingleActivator(
-          LogicalKeyboardKey.backslash,
-          control: true,
-        ): () =>
-            splitActiveEditor(ref, PaneEdge.right),
-        const SingleActivator(
-          LogicalKeyboardKey.backslash,
-          meta: true,
-          shift: true,
-        ): () =>
-            splitActiveEditor(ref, PaneEdge.bottom),
-        const SingleActivator(
-          LogicalKeyboardKey.backslash,
-          control: true,
-          shift: true,
-        ): () =>
-            splitActiveEditor(ref, PaneEdge.bottom),
-        // Close the active editor group.
-        const SingleActivator(
-          LogicalKeyboardKey.keyW,
-          meta: true,
-          alt: true,
-        ): () =>
-            unawaited(closeActiveEditorGroup(context, ref)),
-        const SingleActivator(
-          LogicalKeyboardKey.keyW,
-          control: true,
-          alt: true,
-        ): () =>
-            unawaited(closeActiveEditorGroup(context, ref)),
-      },
-      child: child,
+    final overrides = ref.watch(keybindingStoreProvider);
+    final bindings = <ShortcutActivator, VoidCallback>{};
+    // Built from the registry rather than written out here: the settings page
+    // records the same table, so a rebound key reaches this map on the next
+    // build instead of being shadowed by a hardcoded copy.
+    void bind(KeybindingAction action, VoidCallback callback) {
+      for (final activator in keybindingActivators(overrides, action)) {
+        bindings[activator] = callback;
+      }
+    }
+
+    bind(
+      KeybindingAction.workspaceCommandPalette,
+      () => openPalette(PaletteLaunchMode.commands),
     );
+    bind(
+      KeybindingAction.workspaceQuickOpen,
+      () => openPalette(PaletteLaunchMode.files),
+    );
+    bind(
+      KeybindingAction.workspaceReopenClosedTab,
+      () => unawaited(reopenClosedEditorTab(context, ref)),
+    );
+    bind(
+      KeybindingAction.workspaceSplitRight,
+      () => splitActiveEditor(ref, PaneEdge.right),
+    );
+    bind(
+      KeybindingAction.workspaceSplitDown,
+      () => splitActiveEditor(ref, PaneEdge.bottom),
+    );
+    bind(
+      KeybindingAction.workspaceCloseEditorGroup,
+      () => unawaited(closeActiveEditorGroup(context, ref)),
+    );
+
+    return CallbackShortcuts(bindings: bindings, child: child);
   }
 }
 
@@ -856,7 +823,7 @@ class EditorToolsBar extends ConsumerWidget {
                 compact: ref.watch(themeStyle) == ThemeStyle.compact,
                 tooltip:
                     '${translateForWidget(ref, I18nKey.paletteOpen)} '
-                    '(${commandPaletteShortcutLabel()})',
+                    '(${bindingLabel(ref, KeybindingAction.workspaceCommandPalette.id)})',
                 onPressed: () =>
                     showCommandPalette(context, hooks: editorPaletteHooks()),
               ),

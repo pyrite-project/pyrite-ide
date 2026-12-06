@@ -8,6 +8,7 @@ import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/services/app.dart';
 import 'package:pyrite_ide/core/services/data_registry.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 import 'package:pyrite_ide/core/services/settings.dart';
 import 'package:pyrite_ide/core/services/shortcut_utils.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
@@ -106,24 +107,7 @@ class EditorSettings extends ConsumerWidget {
             ),
           ],
         ),
-        SettingsSection(
-          title: I18nKey.settingsEditorShortcutsSection,
-          children: [
-            ShortcutRecorderTile(
-              title: I18nKey.settingsEditorConfirmAction,
-              value: ref.watch(confirmShortcutProvider),
-              onChanged: (v) =>
-                  ref.read(confirmShortcutProvider.notifier).state = v,
-            ),
-
-            ShortcutRecorderTile(
-              title: I18nKey.settingsEditorCancelAction,
-              value: ref.watch(cancelShortcutProvider),
-              onChanged: (v) =>
-                  ref.read(cancelShortcutProvider.notifier).state = v,
-            ),
-          ],
-        ),
+        const _KeybindingSettings(),
         SettingsSection(
           title: I18nKey.settingsEditorBehaviorSection,
           children: [
@@ -429,17 +413,107 @@ class EditorSettings extends ConsumerWidget {
   }
 }
 
+/// The keybinding section: every rebindable action, grouped, plus a reset.
+///
+/// Driven by [KeybindingAction] rather than a hand-written list, so an action
+/// added to the registry shows up here (and in the menus that read it) without
+/// a second edit. Conflicts are recomputed from the whole map on every build,
+/// which is what makes the warning follow an edit made two rows further up.
+class _KeybindingSettings extends ConsumerWidget {
+  const _KeybindingSettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final overrides = ref.watch(keybindingStoreProvider);
+    return Column(
+      children: [
+        for (final group in KeybindingGroup.values)
+          SettingsSection(
+            title: _groupTitle(group),
+            description: group == KeybindingGroup.workspace
+                ? I18nKey.settingsEditorShortcutsDescription
+                : null,
+            children: [
+              for (final action in keybindingActionsInGroup(group))
+                ShortcutRecorderTile(
+                  key: ValueKey('keybinding-${action.id}'),
+                  title: action.labelKey,
+                  value: keybindingLabel(overrides, action),
+                  conflictLabels: [
+                    for (final other in keybindingConflictsFor(
+                      overrides,
+                      action,
+                    ))
+                      translateForWidget(ref, other.labelKey),
+                  ],
+                  onChanged: (value) => ref
+                      .read(keybindingStoreProvider.notifier)
+                      .set(action.id, value),
+                ),
+              if (group == KeybindingGroup.dialog)
+                ListTile(
+                  leading: const Icon(Icons.settings_backup_restore),
+                  title: const UseText(I18nKey.keybindingsResetAll),
+                  onTap: () => _confirmResetAll(context, ref),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  I18nKey _groupTitle(KeybindingGroup group) => switch (group) {
+    KeybindingGroup.workspace => I18nKey.keybindingsGroupWorkspace,
+    KeybindingGroup.editor => I18nKey.keybindingsGroupEditor,
+    KeybindingGroup.dialog => I18nKey.keybindingsGroupDialog,
+  };
+
+  /// Clears every override, behind a confirmation: the list has no undo, and a
+  /// user who spent ten minutes rebinding keys would not expect one stray tap
+  /// to throw that away.
+  Future<void> _confirmResetAll(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const UseText(I18nKey.keybindingsResetAllConfirmTitle),
+        content: const UseText(I18nKey.keybindingsResetAllConfirmBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const UseText(I18nKey.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const UseText(I18nKey.commonConfirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      ref.read(keybindingStoreProvider.notifier).resetAll();
+    }
+  }
+}
+
 class ShortcutRecorderTile extends StatefulWidget {
   const ShortcutRecorderTile({
     super.key,
     required this.title,
     required this.value,
     required this.onChanged,
+    this.conflictLabels = const <String>[],
   });
 
   final Object title;
   final String value;
   final ValueChanged<String> onChanged;
+
+  /// Translated names of the other actions bound to the same combination.
+  ///
+  /// Shown in the warning colour instead of refusing the recording: swapping
+  /// two actions (A takes B's key, B takes A's) is a legitimate configuration,
+  /// and only the user knows which of the two is meant to win.
+  final List<String> conflictLabels;
 
   @override
   State<ShortcutRecorderTile> createState() => _ShortcutRecorderTileState();
@@ -474,11 +548,6 @@ class _ShortcutRecorderTileState extends State<ShortcutRecorderTile> {
     }
     if (event is KeyDownEvent) {
       final key = event.logicalKey;
-      if (key == LogicalKeyboardKey.escape) {
-        setState(() => _recording = false);
-        _focusNode.unfocus();
-        return KeyEventResult.handled;
-      }
       final physicalKey = event.physicalKey;
       final isModifier =
           physicalKey == PhysicalKeyboardKey.controlLeft ||
@@ -497,7 +566,13 @@ class _ShortcutRecorderTileState extends State<ShortcutRecorderTile> {
       final alt = hardwareKeyboard.isAltPressed;
       final meta = hardwareKeyboard.isMetaPressed;
 
-      if (!control && !shift && !alt && !meta) return KeyEventResult.ignored;
+      // Printable keys need a modifier: recording a bare "S" would make the
+      // app swallow every "s" typed anywhere. Keys that stand on their own
+      // (F5, arrows, Tab, Esc, ...) are recorded as they are, which is the
+      // only way to bind them at all.
+      if (!control && !shift && !alt && !meta && !_isStandaloneKey(key)) {
+        return KeyEventResult.ignored;
+      }
 
       final activator = SingleActivator(
         key,
@@ -516,24 +591,45 @@ class _ShortcutRecorderTileState extends State<ShortcutRecorderTile> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: _onKeyEvent,
       child: ListTile(
         leading: Icon(_recording ? Icons.keyboard : Icons.keyboard_command_key),
         title: UseText(widget.title),
-        subtitle: UseText(
-          _recording ? I18nKey.settingsEditorShortcutRecording : widget.value,
-          style: TextStyle(
-            fontFamily: 'monospace',
-            color: _recording ? Theme.of(context).colorScheme.primary : null,
-          ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            UseText(
+              _recording ? I18nKey.keybindingsRecordingHint : widget.value,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                color: _recording ? scheme.primary : null,
+              ),
+            ),
+            if (!_recording && widget.conflictLabels.isNotEmpty)
+              Text(
+                translateInContextWithReplacements(
+                  context,
+                  I18nKey.keybindingsConflict,
+                  {'names': widget.conflictLabels.join('、')},
+                ),
+                style: TextStyle(fontSize: 12, color: scheme.error),
+              ),
+          ],
         ),
         trailing: _recording
-            ? SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
+            // Recording used to be cancelled with Esc, which left Esc itself
+            // unbindable. The button (and losing focus) replaces it.
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: translateInContext(context, I18nKey.commonCancel),
+                onPressed: () {
+                  setState(() => _recording = false);
+                  _focusNode.unfocus();
+                },
               )
             : null,
         onTap: () {
@@ -544,3 +640,33 @@ class _ShortcutRecorderTileState extends State<ShortcutRecorderTile> {
     );
   }
 }
+
+/// Keys that carry a meaning of their own, so they can be recorded without a
+/// modifier.
+///
+/// Enter, Space and Backspace are deliberately absent: a bare Enter would fire
+/// the confirm action everywhere the recorder left it bound, and Space is the
+/// key people press to scroll. Letters, digits and punctuation are excluded for
+/// the same reason — a bare "S" would be swallowed in every text field.
+///
+/// A `final` set rather than `const`: `LogicalKeyboardKey` overrides `==`, and
+/// a const collection may not hold such keys.
+final Set<LogicalKeyboardKey> _standaloneKeys = {
+  LogicalKeyboardKey.escape,
+  LogicalKeyboardKey.tab,
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.home,
+  LogicalKeyboardKey.end,
+  LogicalKeyboardKey.pageUp,
+  LogicalKeyboardKey.pageDown,
+  LogicalKeyboardKey.insert,
+  LogicalKeyboardKey.delete,
+};
+
+final RegExp _functionKeyLabel = RegExp(r'^F([1-9]|1[0-9]|2[0-4])$');
+
+bool _isStandaloneKey(LogicalKeyboardKey key) =>
+    _standaloneKeys.contains(key) || _functionKeyLabel.hasMatch(key.keyLabel);

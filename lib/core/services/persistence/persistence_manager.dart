@@ -16,6 +16,7 @@ import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/file_transfer_mode_provider.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 import 'package:pyrite_ide/core/services/persistence/app_persistence.dart';
 import 'package:pyrite_ide/core/services/persistence/data_contributions_persistence.dart';
 import 'package:pyrite_ide/core/services/persistence/editor/tabs_persistence.dart';
@@ -117,8 +118,7 @@ final List<ProviderListenable<Object?>> persistedSettingProviders = [
   useMaterialContextMenu,
   uploadConfirmStyleProvider,
   fileSortModeProvider,
-  confirmShortcutProvider,
-  cancelShortcutProvider,
+  keybindingStoreProvider,
   webReplHost,
   webReplPort,
   webReplPassword,
@@ -279,6 +279,9 @@ class PersistenceManager {
       useMaterialContextMenu: settings?.useMaterialContextMenu ?? true,
       uploadConfirmStyle: settings?.uploadConfirmStyle ?? 'toolbar',
       fileSortMode: settings?.fileSortMode ?? 'name',
+      shortcuts: settings?.shortcuts ?? const {},
+      // Kept only so the pre-registry fields survive a downgrade; the registry
+      // is the source of truth for what is actually bound.
       confirmShortcut: settings?.confirmShortcut ?? 'Ctrl+Enter',
       cancelShortcut: settings?.cancelShortcut ?? 'Esc',
       webReplHost: settings?.webReplHost ?? '',
@@ -433,9 +436,7 @@ class PersistenceManager {
         data.uploadConfirmStyle;
     container.read(fileSortModeProvider.notifier).state =
         FileSortMode.fromJsonName(data.fileSortMode);
-    container.read(confirmShortcutProvider.notifier).state =
-        data.confirmShortcut;
-    container.read(cancelShortcutProvider.notifier).state = data.cancelShortcut;
+    container.read(keybindingStoreProvider.notifier).replaceAll(data.shortcuts);
     container.read(webReplHost.notifier).state = data.webReplHost;
     container.read(webReplPort.notifier).state = data.webReplPort;
     container.read(webReplPassword.notifier).state = data.webReplPassword;
@@ -455,6 +456,9 @@ class PersistenceManager {
   }
 
   Future<void> saveFromContainer(ProviderContainer container) async {
+    // Read once so the registry map and the two legacy fields below describe
+    // the same state; reading twice could straddle a change in between.
+    final keybindings = container.read(keybindingStoreProvider);
     await Future.wait([
       _saveStore<AppPersistedData>(
         'app',
@@ -536,8 +540,18 @@ class PersistenceManager {
           useMaterialContextMenu: container.read(useMaterialContextMenu),
           uploadConfirmStyle: container.read(uploadConfirmStyleProvider),
           fileSortMode: container.read(fileSortModeProvider).jsonName,
-          confirmShortcut: container.read(confirmShortcutProvider),
-          cancelShortcut: container.read(cancelShortcutProvider),
+          shortcuts: keybindings,
+          // Written for builds that predate the registry, which read only
+          // these two keys: they must describe what is bound now, or a
+          // rollback would silently restore an old combination.
+          confirmShortcut: effectiveKeybinding(
+            keybindings,
+            KeybindingAction.dialogConfirm,
+          ),
+          cancelShortcut: effectiveKeybinding(
+            keybindings,
+            KeybindingAction.dialogCancel,
+          ),
           webReplHost: container.read(webReplHost),
           webReplPort: container.read(webReplPort),
           webReplPassword: container.read(webReplPassword),

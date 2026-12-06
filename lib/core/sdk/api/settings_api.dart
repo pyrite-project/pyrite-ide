@@ -9,6 +9,7 @@ import 'package:pyrite_ide/core/services/data_registry.dart';
 import 'package:pyrite_ide/core/services/editor/editor_controller_provider.dart';
 import 'package:pyrite_ide/core/services/editor/lsp_stubs_refresh.dart';
 import 'package:pyrite_ide/core/services/file/file_transfer_mode_provider.dart';
+import 'package:pyrite_ide/core/services/keybindings.dart';
 import 'package:pyrite_ide/core/services/serial/hardware_reset_provider.dart';
 import 'package:pyrite_ide/core/services/serial/repl_mode_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_provider.dart';
@@ -452,21 +453,33 @@ class SettingsRegistry {
       setter: (ref, v) =>
           ref.read(uploadConfirmStyleProvider.notifier).state = v.toString(),
     ),
+    // The two dialog shortcuts predate the keybinding registry. They stay
+    // readable and writable under their published names so existing plugins
+    // keep working, but they now read and write the registry, which is what
+    // the editor actually binds.
     _SettingEntry(
       name: 'editor.confirm_shortcut',
       type: 'string',
-      provider: confirmShortcutProvider,
-      getter: (ref) => ref.read(confirmShortcutProvider),
-      setter: (ref, v) =>
-          ref.read(confirmShortcutProvider.notifier).state = v.toString(),
+      provider: keybindingStoreProvider,
+      getter: (ref) => effectiveKeybinding(
+        ref.read(keybindingStoreProvider),
+        KeybindingAction.dialogConfirm,
+      ),
+      setter: (ref, v) => ref
+          .read(keybindingStoreProvider.notifier)
+          .set(KeybindingAction.dialogConfirm.id, v.toString()),
     ),
     _SettingEntry(
       name: 'editor.cancel_shortcut',
       type: 'string',
-      provider: cancelShortcutProvider,
-      getter: (ref) => ref.read(cancelShortcutProvider),
-      setter: (ref, v) =>
-          ref.read(cancelShortcutProvider.notifier).state = v.toString(),
+      provider: keybindingStoreProvider,
+      getter: (ref) => effectiveKeybinding(
+        ref.read(keybindingStoreProvider),
+        KeybindingAction.dialogCancel,
+      ),
+      setter: (ref, v) => ref
+          .read(keybindingStoreProvider.notifier)
+          .set(KeybindingAction.dialogCancel.id, v.toString()),
     ),
     _SettingEntry(
       name: 'webrepl.host',
