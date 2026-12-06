@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,8 @@ import 'package:pyrite_ide/core/services/git/git_models.dart';
 import 'package:pyrite_ide/core/services/git/git_repository_service.dart';
 import 'package:pyrite_ide/core/services/git/git_status_summary_provider.dart';
 import 'package:pyrite_ide/core/services/logging/app_log.dart';
+import 'package:pyrite_ide/core/services/security/secret_store.dart';
+import 'package:pyrite_ide/core/services/security/secret_store_provider.dart';
 import 'package:pyrite_ide/core/utils/display_path.dart';
 
 final gitRepositoryServiceProvider = Provider<GitRepositoryService>((ref) {
@@ -39,6 +42,16 @@ final gitProvider = StateNotifierProvider<GitNotifier, GitViewState>((ref) {
   return GitNotifier(ref);
 });
 
+/// How long a credential edit waits before it is written to the secret store.
+///
+/// The credential form calls [GitNotifier.updateCredentials] on every
+/// keystroke; writing each prefix would mean a DPAPI call and a file write per
+/// character and would leave every partial token on disk on the way to the
+/// final one. Tests override this with [Duration.zero].
+final gitCredentialsSaveDelayProvider = Provider<Duration>(
+  (ref) => const Duration(milliseconds: 800),
+);
+
 class GitNotifier extends StateNotifier<GitViewState> {
   GitNotifier(this.ref) : super(const GitViewState()) {
     AppLog.d('git', 'GitNotifier created');
@@ -46,15 +59,31 @@ class GitNotifier extends StateNotifier<GitViewState> {
       AppLog.d('git', 'localWorkspaceProvider changed path=${next?.path}');
       refresh(workspacePath: next?.path);
     });
-    Future.microtask(() {
-      refresh(workspacePath: ref.read(localWorkspaceProvider)?.path);
+    Future.microtask(() async {
+      await _restoreCredentials();
+      await refresh(workspacePath: ref.read(localWorkspaceProvider)?.path);
     });
   }
 
   final Ref ref;
   StreamSubscription<FileSystemEvent>? _workspaceWatch;
   Timer? _refreshDebounce;
+  Timer? _credentialsSaveTimer;
   String? _watchedRootPath;
+
+  /// Secret-store key holding the serialized [GitCredentialDraft].
+  ///
+  /// The store encrypts the blob at rest; the value handed to it is JSON so the
+  /// draft round-trips field by field.
+  static const credentialsSecretKey = 'git.credentials';
+
+  /// Fingerprint of the last value written to the store.
+  ///
+  /// Prevents the debounce timer from rewriting an unchanged draft and stops
+  /// the restore itself from scheduling an immediate save.
+  String? _persistedCredentialsFingerprint;
+
+  SecretStore get _secretStore => ref.read(secretStoreProvider);
 
   /// busy 期间收到的刷新请求。
   ///
@@ -122,7 +151,76 @@ class GitNotifier extends StateNotifier<GitViewState> {
 
   void updateCredentials(GitCredentialDraft credentials) {
     state = state.copyWith(credentials: credentials, clearError: true);
+    _scheduleCredentialsSave();
   }
+
+  /// Removes the stored credentials and blanks the secret fields in the form.
+  ///
+  /// The clear is not persisted back as a blank record: the user asked for the
+  /// store to be empty, and the next launch should start from "no credentials"
+  /// rather than from a mode that promises a token that no longer exists.
+  Future<void> forgetSavedCredentials() async {
+    _credentialsSaveTimer?.cancel();
+    state = state.copyWith(
+      credentials: state.credentials.copyWith(token: '', passphrase: ''),
+      clearError: true,
+    );
+    _persistedCredentialsFingerprint = _credentialsFingerprint(
+      state.credentials,
+    );
+    await _secretStore.delete(credentialsSecretKey);
+    AppLog.i('git', 'forgot the stored git credentials');
+  }
+
+  void _scheduleCredentialsSave() {
+    _credentialsSaveTimer?.cancel();
+    _credentialsSaveTimer = Timer(
+      ref.read(gitCredentialsSaveDelayProvider),
+      () => unawaited(_persistCredentials()),
+    );
+  }
+
+  Future<void> _persistCredentials() async {
+    final draft = state.credentials;
+    final fingerprint = _credentialsFingerprint(draft);
+    if (_persistedCredentialsFingerprint == fingerprint) return;
+    _persistedCredentialsFingerprint = fingerprint;
+    if (draft.mode == GitCredentialMode.none) {
+      await _secretStore.delete(credentialsSecretKey);
+      return;
+    }
+    await _secretStore.write(credentialsSecretKey, fingerprint);
+  }
+
+  /// Loads the saved draft once, without clobbering anything typed meanwhile.
+  Future<void> _restoreCredentials() async {
+    final raw = await _secretStore.read(credentialsSecretKey);
+    if (raw == null) return;
+    if (!state.credentials.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final draft = GitCredentialDraft.fromJson(
+        Map<String, dynamic>.from(decoded),
+      );
+      _persistedCredentialsFingerprint = _credentialsFingerprint(draft);
+      state = state.copyWith(credentials: draft);
+      // The mode only: the token and passphrase never reach a log.
+      AppLog.i(
+        'git',
+        'restored stored git credentials mode=${draft.mode.name}',
+      );
+    } catch (error) {
+      AppLog.w(
+        'git',
+        'stored git credentials could not be decoded',
+        error: error,
+      );
+    }
+  }
+
+  String _credentialsFingerprint(GitCredentialDraft draft) =>
+      jsonEncode(draft.toJson());
 
   Future<void> selectPath(String path, {bool? staged}) async {
     final rootPath = await _rootPath();
@@ -926,6 +1024,7 @@ class GitNotifier extends StateNotifier<GitViewState> {
   @override
   void dispose() {
     _refreshDebounce?.cancel();
+    _credentialsSaveTimer?.cancel();
     _workspaceWatch?.cancel();
     super.dispose();
   }

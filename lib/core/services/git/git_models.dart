@@ -36,6 +36,43 @@ class GitCredentialDraft {
       passphrase: passphrase ?? this.passphrase,
     );
   }
+
+  /// True when nothing has been entered yet.
+  ///
+  /// Used to decide whether a draft restored from the secret store may replace
+  /// the current one: a half-typed username is the user's, not the store's.
+  bool get isEmpty =>
+      mode == GitCredentialMode.none &&
+      username.isEmpty &&
+      token.isEmpty &&
+      publicKeyPath.isEmpty &&
+      privateKeyPath.isEmpty &&
+      passphrase.isEmpty;
+
+  /// Serialized into the secret store, never into a settings file.
+  Map<String, dynamic> toJson() => {
+    'mode': mode.name,
+    'username': username,
+    'token': token,
+    'publicKeyPath': publicKeyPath,
+    'privateKeyPath': privateKeyPath,
+    'passphrase': passphrase,
+  };
+
+  factory GitCredentialDraft.fromJson(Map<String, dynamic> json) {
+    return GitCredentialDraft(
+      // An unknown mode from a newer build reads as "no credentials" rather
+      // than failing to load the whole draft.
+      mode:
+          GitCredentialMode.values.asNameMap()[json['mode']] ??
+          GitCredentialMode.none,
+      username: json['username'] as String? ?? '',
+      token: json['token'] as String? ?? '',
+      publicKeyPath: json['publicKeyPath'] as String? ?? '',
+      privateKeyPath: json['privateKeyPath'] as String? ?? '',
+      passphrase: json['passphrase'] as String? ?? '',
+    );
+  }
 }
 
 class GitRepositorySnapshot {

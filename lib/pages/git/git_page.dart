@@ -1121,7 +1121,54 @@ class _GitPageState extends ConsumerState<GitPage> {
             onChanged: _updateCredentialDraft,
           ),
         ],
+        if (draft.mode != GitCredentialMode.none) ...[
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: state.isBusy ? null : _forgetSavedCredentials,
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const UseText(I18nKey.gitForgetCredentials),
+            ),
+          ),
+        ],
       ],
+    );
+  }
+
+  /// Clears the credentials the secret store holds for this machine.
+  ///
+  /// A confirmation comes first: the store is the only copy, so forgetting it
+  /// means retyping the token or passphrase on the next operation.
+  Future<void> _forgetSavedCredentials() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const UseText(I18nKey.gitForgetCredentialsTitle),
+        content: const UseText(I18nKey.gitForgetCredentialsMessage),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const UseText(I18nKey.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const UseText(I18nKey.gitForgetCredentialsConfirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    await ref.read(gitProvider.notifier).forgetSavedCredentials();
+    if (!mounted) return;
+    // The drafts were cleared in the notifier; blank the inputs the page owns
+    // so the secret fields are visibly empty, not just empty in state.
+    _tokenController.clear();
+    _passphraseController.clear();
+    showIdeSuccess(
+      context,
+      translateForWidget(ref, I18nKey.gitCredentialsForgotten),
     );
   }
 
