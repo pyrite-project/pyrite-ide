@@ -26,6 +26,7 @@ import 'package:pyrite_ide/core/services/file/file_ops.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_backend.dart' as local;
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
+import 'package:pyrite_ide/core/services/git/git_ignore.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
 import 'package:pyrite_ide/core/services/serial/device_executor.dart';
@@ -39,7 +40,20 @@ import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 import 'package:super_tree/super_tree.dart';
 
 final localFileSelectionModeProvider = StateProvider<bool>((ref) => false);
-final boardFileSelectionModeProvider = StateProvider<bool>((ref) => false);final localFileScrollControllerProvider = Provider.autoDispose((ref) {
+final boardFileSelectionModeProvider = StateProvider<bool>((ref) => false);
+
+/// Git work tree of the open workspace, or null when there is none.
+///
+/// Discovery walks parent directories, so it is cached rather than run per
+/// right-click: the answer depends only on the workspace path, and a plain
+/// `Provider` recomputes exactly when that changes (closing the project drops
+/// the cache with it).
+final gitWorkdirProvider = Provider<String?>((ref) {
+  final workspace = ref.watch(fileProvider.select((dir) => dir?.path));
+  if (workspace == null) return null;
+  return discoverGitWorkdir(workspace);
+});
+final localFileScrollControllerProvider = Provider.autoDispose((ref) {
   final controller = ScrollController();
   ref.onDispose(controller.dispose);
   return controller;
@@ -1247,6 +1261,53 @@ class ProjectFiles extends ConsumerWidget {
     );
   }
 
+  /// Appends the local selection to the `.gitignore` of [workdir].
+  Future<void> _addSelectedLocalItemsToGitIgnore(
+    BuildContext context,
+    WidgetRef ref,
+    String workdir,
+  ) async {
+    final nodes = ref.read(fileProvider.notifier).getSelectedNodes();
+    if (nodes.isEmpty) {
+      showEditorMessage(
+        context,
+        translateForWidget(ref, I18nKey.fileMessageSelectLocalItem),
+      );
+      return;
+    }
+
+    GitIgnoreAppendResult result;
+    try {
+      result = await appendGitIgnoreEntries(
+        workdir: workdir,
+        absolutePaths: [for (final node in nodes) node.id],
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      showIdeError(
+        context,
+        translateForWidgetWithReplacements(
+          ref,
+          I18nKey.fileMessageGitIgnoreFailed,
+          {'error': error.toString()},
+        ),
+      );
+      return;
+    }
+    // A new ignored path changes the row style and the search index, so the
+    // pane has to re-read rather than wait for the next unrelated refresh.
+    await ref.read(localFileItemsProvider.notifier).buildRootFileListItems();
+    if (!context.mounted) return;
+    _showIgnoreAppendResult(
+      context,
+      ref,
+      added: result.added.isEmpty ? null : result.added.join(', '),
+      existing: result.existing.isEmpty ? null : result.existing.join(', '),
+      addedKey: I18nKey.fileMessageGitIgnoreAdded,
+      existingKey: I18nKey.fileMessageGitIgnoreExisting,
+    );
+  }
+
   /// Reports what an ignore-list append did in one message.
   ///
   /// Both ignore files answer the same two questions ("what was written" and
@@ -1316,6 +1377,9 @@ class ProjectFiles extends ConsumerWidget {
     final pasteProblem = clipboard.isEmpty
         ? null
         : _clipboardPasteProblem(clipboard, pasteTarget);
+    // Null outside a git repository; the row is hidden rather than disabled
+    // because "add to .gitignore" simply does not apply to that workspace.
+    final gitWorkdir = ref.watch(gitWorkdirProvider);
     String tr(I18nKey key, [Map<String, String> replacements = const {}]) {
       var value = translateForWidget(ref, key);
       for (final entry in replacements.entries) {
@@ -1513,6 +1577,16 @@ class ProjectFiles extends ConsumerWidget {
           callback: () =>
               _addSelectedLocalItemsToSyncIgnore(context, ref, localWorkspace),
         ),
+        if (gitWorkdir != null)
+          MenuAction(
+            title: selectedCount > 1
+                ? tr(I18nKey.fileActionAddSelectedToGitIgnore, {
+                    'count': selectedCount.toString(),
+                  })
+                : tr(I18nKey.fileActionAddToGitIgnore),
+            callback: () =>
+                _addSelectedLocalItemsToGitIgnore(context, ref, gitWorkdir),
+          ),
       ],
     );
   }

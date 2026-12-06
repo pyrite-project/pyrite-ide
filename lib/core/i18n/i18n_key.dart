@@ -168,6 +168,21 @@ enum I18nKey {
     '该插件面向 {target} 构建，与当前系统 {current} 不匹配，安装后可能无法正常运行。是否仍要安装？',
   ),
   pluginsInstallAnyway('plugins.install_anyway', '仍要安装'),
+  pluginsPermissionsTitle('plugins.permissions.title', '确认插件权限'),
+  pluginsPermissionsUpdateTitle(
+    'plugins.permissions.update_title',
+    '确认插件更新权限',
+  ),
+  pluginsPermissionsMessage(
+    'plugins.permissions.message',
+    '安装「{name}」后，插件将获得以下 IDE 资源访问权限：',
+  ),
+  pluginsPermissionsUpdateMessage(
+    'plugins.permissions.update_message',
+    '更新「{name}」后，插件将获得以下 IDE 资源访问权限：',
+  ),
+  pluginsPermissionsAdded('plugins.permissions.added', '本次新增权限：'),
+  pluginsPermissionsInstall('plugins.permissions.install', '安装'),
   fileLocalProjectTitle('file.local.title', '本地项目'),
   fileBoardTitle('file.board.title', '设备文件'),
   fileSelectedCount('file.selected_count', '已选择 {count} 项'),
@@ -243,6 +258,11 @@ enum I18nKey {
   fileActionAddSelectedToSyncIgnore(
     'file.action.add_selected_to_sync_ignore',
     '添加选中的 {count} 个项目到 .pyrsyncignore',
+  ),
+  fileActionAddToGitIgnore('file.action.add_to_git_ignore', '添加到 .gitignore'),
+  fileActionAddSelectedToGitIgnore(
+    'file.action.add_selected_to_git_ignore',
+    '添加选中的 {count} 个项目到 .gitignore',
   ),
   fileActionDownloadSelectedToLocalFolder(
     'file.action.download_selected_to_local_folder',
@@ -408,6 +428,18 @@ enum I18nKey {
   fileMessageSyncIgnoreFailed(
     'file.message.sync_ignore_failed',
     '写入 .pyrsyncignore 失败：{error}',
+  ),
+  fileMessageGitIgnoreAdded(
+    'file.message.git_ignore_added',
+    '已添加到 .gitignore：{paths}',
+  ),
+  fileMessageGitIgnoreExisting(
+    'file.message.git_ignore_existing',
+    '已在 .gitignore 中：{paths}',
+  ),
+  fileMessageGitIgnoreFailed(
+    'file.message.git_ignore_failed',
+    '写入 .gitignore 失败：{error}',
   ),
   fileMessageIgnoreNothingAdded(
     'file.message.ignore_nothing_added',
@@ -1079,6 +1111,17 @@ enum I18nKey {
   gitCreateWorktree('git.action.create_worktree', '创建 worktree'),
   gitPrune('git.action.prune', '清理'),
   gitCredentialNone('git.credentials.none', '无'),
+  gitForgetCredentials('git.credentials.forget', '忘记已保存凭据'),
+  gitForgetCredentialsTitle(
+    'git.credentials.forget_title',
+    '忘记已保存凭据',
+  ),
+  gitForgetCredentialsMessage(
+    'git.credentials.forget_message',
+    '将从系统安全存储中删除已保存的 Git 凭据（令牌与私钥口令）。此操作不可撤销。',
+  ),
+  gitForgetCredentialsConfirm('git.credentials.forget_confirm', '忘记'),
+  gitCredentialsForgotten('git.credentials.forgotten', '已清除保存的凭据'),
   gitUsername('git.field.username', '用户名'),
   gitPublicKeyPath('git.field.public_key_path', '公钥路径'),
   gitPrivateKeyPath('git.field.private_key_path', '私钥路径'),
