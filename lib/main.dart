@@ -14,6 +14,7 @@ import 'package:pyrite_ide/core/sdk/environment_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_manager_provider.dart';
 import 'package:pyrite_ide/core/sdk/python_runtime_host.dart';
 import 'package:pyrite_ide/core/services/app.dart';
+import 'package:pyrite_ide/core/services/device/auto_stubs_detection.dart';
 import 'package:pyrite_ide/core/services/editor/editor_split.dart';
 import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
 import 'package:pyrite_ide/core/services/file/board_backend.dart';
@@ -314,6 +315,10 @@ void main() async {
 
   container = ProviderContainer();
   _installIdeOutputLogger();
+  // Activates the stubs auto-detection service. It listens for the settings
+  // switch, the connected port and plugin contributions, and stays alive until
+  // the container is disposed (its provider owns the dispose hook).
+  container.read(autoStubsDetectionProvider);
   AppLog.d('lifecycle', 'ProviderContainer and global error logging installed');
 
   // One banner per launch: a report that says "it is slow to start" or "the
