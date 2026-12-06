@@ -1103,6 +1103,41 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
       unawaited(_requestCompletion(manual: true));
       return KeyEventResult.handled;
     }
+    // Readline/emacs line-editing keys for the prompt's local editor. Only the
+    // plain control modifier is intercepted: on macOS Cmd+A must keep meaning
+    // Select All, so the meta key has to fall through to the platform shortcut
+    // instead of being folded into the same `control` check the block above
+    // uses. Every key below is consumed even when it changed nothing, because
+    // otherwise the framework's own Ctrl+A select-all would fire on top of a
+    // caret that is already at the line start.
+    if (HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      switch (key) {
+        case LogicalKeyboardKey.keyA:
+          _input.moveToLineStart();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyE:
+          _input.moveToLineEnd();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyF:
+          _input.moveForwardCharacter();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyB:
+          _input.moveBackwardCharacter();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyK:
+          _input.deleteToLineEnd();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyU:
+          _input.deleteToLineStart();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyW:
+          _input.deletePreviousWord();
+          return KeyEventResult.handled;
+        default:
+          break;
+      }
+    }
     if (key == LogicalKeyboardKey.arrowUp && _input.showPreviousHistory()) {
       return KeyEventResult.handled;
     }

@@ -154,6 +154,150 @@ class ReplInputController extends ChangeNotifier {
     );
   }
 
+  /// The caret a readline command starts from.
+  ///
+  /// A non-collapsed selection is collapsed to its extent first, because the
+  /// extent is the caret the user actually sees; the base offset only records
+  /// where the drag began, which may be on either side. Collapsing to the
+  /// extent means every command continues from the same point the cursor is
+  /// drawn at, even when the selection was made backwards.
+  int _collapsedCaret() {
+    final selection = text.selection;
+    if (selection.extentOffset < 0) return text.text.length;
+    return selection.extentOffset.clamp(0, text.text.length);
+  }
+
+  /// Start and end offsets of the logical line containing [offset].
+  ///
+  /// The inline editor holds an entire compound statement, so the line — not
+  /// the whole block — is the boundary these commands work against: Ctrl+A at
+  /// the end of a continuation line goes to that line's start, not to the
+  /// first line of the block.
+  (int, int) _lineBounds(int offset) {
+    final source = text.text;
+    final start = offset <= 0 ? 0 : source.lastIndexOf('\n', offset - 1) + 1;
+    final newline = source.indexOf('\n', offset);
+    return (start, newline == -1 ? source.length : newline);
+  }
+
+  void _setCaret(int offset) {
+    final caret = offset.clamp(0, text.text.length);
+    final selection = text.selection;
+    if (selection.isCollapsed && selection.baseOffset == caret) return;
+    text.value = text.value.copyWith(
+      selection: TextSelection.collapsed(offset: caret),
+      composing: TextRange.empty,
+    );
+  }
+
+  /// Replaces [start]..[end] with nothing and leaves the caret at [caret].
+  void _deleteRange(int start, int end, int caret) {
+    text.value = text.value.copyWith(
+      text: text.text.replaceRange(start, end, ''),
+      selection: TextSelection.collapsed(offset: caret),
+      composing: TextRange.empty,
+    );
+  }
+
+  /// Moves the caret to the start of the current line (Ctrl+A).
+  bool moveToLineStart() {
+    final caret = _collapsedCaret();
+    final (lineStart, _) = _lineBounds(caret);
+    _setCaret(lineStart);
+    return lineStart != caret;
+  }
+
+  /// Moves the caret to the end of the current line (Ctrl+E).
+  bool moveToLineEnd() {
+    final caret = _collapsedCaret();
+    final (_, lineEnd) = _lineBounds(caret);
+    _setCaret(lineEnd);
+    return lineEnd != caret;
+  }
+
+  /// Advances the caret one character (Ctrl+F).
+  ///
+  /// Surrogate pairs count as one character, otherwise the caret could land
+  /// between the halves of an emoji and the next edit would corrupt it.
+  bool moveForwardCharacter() {
+    final source = text.text;
+    final caret = _collapsedCaret();
+    if (caret >= source.length) return false;
+    var next = caret + 1;
+    if (next < source.length && _isLowSurrogate(source.codeUnitAt(next))) {
+      next++;
+    }
+    _setCaret(next);
+    return true;
+  }
+
+  /// Moves the caret one character back (Ctrl+B).
+  bool moveBackwardCharacter() {
+    final source = text.text;
+    final caret = _collapsedCaret();
+    if (caret <= 0) return false;
+    var previous = caret - 1;
+    if (previous > 0 && _isLowSurrogate(source.codeUnitAt(previous))) {
+      previous--;
+    }
+    _setCaret(previous);
+    return true;
+  }
+
+  /// Deletes from the caret to the end of the current line (Ctrl+K).
+  bool deleteToLineEnd() {
+    final caret = _collapsedCaret();
+    final (_, lineEnd) = _lineBounds(caret);
+    if (caret >= lineEnd) {
+      _setCaret(caret);
+      return false;
+    }
+    _deleteRange(caret, lineEnd, caret);
+    return true;
+  }
+
+  /// Deletes from the start of the current line to the caret (Ctrl+U).
+  bool deleteToLineStart() {
+    final caret = _collapsedCaret();
+    final (lineStart, _) = _lineBounds(caret);
+    if (caret <= lineStart) {
+      _setCaret(caret);
+      return false;
+    }
+    _deleteRange(lineStart, caret, lineStart);
+    return true;
+  }
+
+  /// Deletes the word before the caret (Ctrl+W).
+  ///
+  /// Whitespace between the caret and the previous word goes with it, so
+  /// pressing Ctrl+W repeatedly walks back word by word instead of needing an
+  /// extra press per gap.
+  bool deletePreviousWord() {
+    final caret = _collapsedCaret();
+    final (lineStart, _) = _lineBounds(caret);
+    var start = caret;
+    while (start > lineStart && _isSpaceAt(text.text, start - 1)) {
+      start--;
+    }
+    while (start > lineStart && !_isSpaceAt(text.text, start - 1)) {
+      start--;
+    }
+    if (start >= caret) {
+      _setCaret(caret);
+      return false;
+    }
+    _deleteRange(start, caret, start);
+    return true;
+  }
+
+  static bool _isSpaceAt(String source, int index) {
+    final unit = source.codeUnitAt(index);
+    return unit == 0x20 || unit == 0x09;
+  }
+
+  static bool _isLowSurrogate(int unit) => unit >= 0xdc00 && unit <= 0xdfff;
+
   /// Applies [item] to the buffer, but only while the buffer still matches the
   /// token the item was requested for.
   ///

@@ -206,6 +206,173 @@ void main() {
       expect(controller.showNextHistory(), isTrue);
       expect(controller.text.text, 'draft');
     });
+
+    group('readline editing keys', () {
+      test('Ctrl+A and Ctrl+E move to the current line bounds', () {
+        controller.text.value = const TextEditingValue(
+          text: 'first line\nsecond line\nthird',
+          selection: TextSelection.collapsed(offset: 16),
+        );
+
+        expect(controller.moveToLineStart(), isTrue);
+        expect(controller.text.selection.baseOffset, 11);
+        expect(controller.moveToLineEnd(), isTrue);
+        expect(controller.text.selection.baseOffset, 22);
+
+        // At the very start of the very first line Ctrl+A is a no-op that
+        // still leaves a collapsed caret.
+        controller.text.value = const TextEditingValue(
+          text: 'only',
+          selection: TextSelection.collapsed(offset: 0),
+        );
+        expect(controller.moveToLineStart(), isFalse);
+        expect(controller.text.selection.baseOffset, 0);
+      });
+
+      test('Ctrl+A moves to the start of the caret line in a block', () {
+        controller.text.value = const TextEditingValue(
+          text: 'if ready:\n    print(1)',
+          selection: TextSelection.collapsed(offset: 20),
+        );
+
+        controller.moveToLineStart();
+
+        expect(controller.text.selection.baseOffset, 10);
+      });
+
+      test('Ctrl+F and Ctrl+B step one character and stop at the bounds', () {
+        controller.text.value = const TextEditingValue(
+          text: 'abc',
+          selection: TextSelection.collapsed(offset: 1),
+        );
+
+        expect(controller.moveForwardCharacter(), isTrue);
+        expect(controller.text.selection.baseOffset, 2);
+        expect(controller.moveBackwardCharacter(), isTrue);
+        expect(controller.text.selection.baseOffset, 1);
+
+        controller.text.value = const TextEditingValue(
+          text: 'abc',
+          selection: TextSelection.collapsed(offset: 3),
+        );
+        expect(controller.moveForwardCharacter(), isFalse);
+        expect(controller.text.selection.baseOffset, 3);
+
+        controller.text.value = const TextEditingValue(
+          text: 'abc',
+          selection: TextSelection.collapsed(offset: 0),
+        );
+        expect(controller.moveBackwardCharacter(), isFalse);
+        expect(controller.text.selection.baseOffset, 0);
+      });
+
+      test('Ctrl+F and Ctrl+B treat a surrogate pair as one character', () {
+        controller.text.value = const TextEditingValue(
+          text: 'a😀b',
+          selection: TextSelection.collapsed(offset: 1),
+        );
+
+        controller.moveForwardCharacter();
+        expect(controller.text.selection.baseOffset, 3);
+
+        controller.moveBackwardCharacter();
+        expect(controller.text.selection.baseOffset, 1);
+      });
+
+      test('Ctrl+K deletes to the end of the current line only', () {
+        controller.text.value = const TextEditingValue(
+          text: 'keep\ncut this\nkeep too',
+          selection: TextSelection.collapsed(offset: 7),
+        );
+
+        expect(controller.deleteToLineEnd(), isTrue);
+        expect(controller.text.text, 'keep\ncu\nkeep too');
+        expect(controller.text.selection.baseOffset, 7);
+      });
+
+      test('Ctrl+U deletes back to the start of the current line', () {
+        controller.text.value = const TextEditingValue(
+          text: 'keep\ndrop this\nkeep too',
+          selection: TextSelection.collapsed(offset: 7),
+        );
+
+        expect(controller.deleteToLineStart(), isTrue);
+        expect(controller.text.text, 'keep\nop this\nkeep too');
+        expect(controller.text.selection.baseOffset, 5);
+      });
+
+      test('Ctrl+W deletes the previous word and the gap before it', () {
+        controller.text.value = const TextEditingValue(
+          text: 'foo bar  ',
+          selection: TextSelection.collapsed(offset: 9),
+        );
+
+        expect(controller.deletePreviousWord(), isTrue);
+        expect(controller.text.text, 'foo ');
+        expect(controller.text.selection.baseOffset, 4);
+
+        expect(controller.deletePreviousWord(), isTrue);
+        expect(controller.text.text, '');
+        expect(controller.text.selection.baseOffset, 0);
+
+        // The line is the boundary: the word on the previous line survives.
+        controller.text.value = const TextEditingValue(
+          text: 'a\nb c',
+          selection: TextSelection.collapsed(offset: 5),
+        );
+        expect(controller.deletePreviousWord(), isTrue);
+        expect(controller.text.text, 'a\nb ');
+        expect(controller.text.selection.baseOffset, 4);
+        expect(controller.deletePreviousWord(), isTrue);
+        expect(controller.text.text, 'a\n');
+        expect(controller.text.selection.baseOffset, 2);
+        expect(controller.deletePreviousWord(), isFalse);
+        expect(controller.text.text, 'a\n');
+      });
+
+      test('every command collapses a selection to the caret first', () {
+        controller.text.value = const TextEditingValue(
+          text: 'hello world',
+          selection: TextSelection(baseOffset: 0, extentOffset: 5),
+        );
+
+        // Extent is the caret the user sees, so Ctrl+F continues from there.
+        expect(controller.moveForwardCharacter(), isTrue);
+        expect(controller.text.selection.baseOffset, 6);
+        expect(controller.text.text, 'hello world');
+
+        controller.text.value = const TextEditingValue(
+          text: 'hello world',
+          selection: TextSelection(baseOffset: 11, extentOffset: 6),
+        );
+        expect(controller.deleteToLineEnd(), isTrue);
+        expect(controller.text.text, 'hello ');
+        expect(controller.text.selection.baseOffset, 6);
+
+        controller.text.value = const TextEditingValue(
+          text: 'hello world',
+          selection: TextSelection(baseOffset: 8, extentOffset: 2),
+        );
+        expect(controller.deleteToLineStart(), isTrue);
+        expect(controller.text.text, 'llo world');
+        expect(controller.text.selection.baseOffset, 0);
+      });
+
+      test('the commands are no-ops on an empty line', () {
+        controller.text.value = const TextEditingValue(
+          text: 'a\n\nb',
+          selection: TextSelection.collapsed(offset: 2),
+        );
+
+        expect(controller.moveToLineStart(), isFalse);
+        expect(controller.moveToLineEnd(), isFalse);
+        expect(controller.deleteToLineStart(), isFalse);
+        expect(controller.deleteToLineEnd(), isFalse);
+        expect(controller.deletePreviousWord(), isFalse);
+        expect(controller.text.text, 'a\n\nb');
+        expect(controller.text.selection.baseOffset, 2);
+      });
+    });
   });
 
   test('formats multiline input as a clean local transcript', () {

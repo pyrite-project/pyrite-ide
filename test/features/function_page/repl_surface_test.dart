@@ -699,6 +699,52 @@ void main() {
     );
   });
 
+  testWidgets('Ctrl+A moves the prompt caret to the line start', (
+    tester,
+  ) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await _pumpSurface(tester, container: container);
+    writeReplOutput('>>> ');
+    await tester.pump();
+    await tester.pump();
+
+    await tester.enterText(find.byType(EditableText), 'print(1)');
+    final input = container.read(replInputControllerProvider);
+    expect(input.text.selection.baseOffset, 8);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+
+    expect(input.text.selection.baseOffset, 0);
+    // The caret moves; the platform's Select All must not run on top of it.
+    expect(input.text.selection.isCollapsed, isTrue);
+  });
+
+  testWidgets('Ctrl+W deletes the word before the prompt caret', (
+    tester,
+  ) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await _pumpSurface(tester, container: container);
+    writeReplOutput('>>> ');
+    await tester.pump();
+    await tester.pump();
+
+    await tester.enterText(find.byType(EditableText), 'print(1) print');
+    final input = container.read(replInputControllerProvider);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+
+    expect(input.text.text, 'print(1) ');
+    expect(input.text.selection.baseOffset, 9);
+  });
+
   testWidgets('restores the transport output callback when disposed', (
     tester,
   ) async {
