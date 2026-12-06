@@ -236,6 +236,14 @@ enum I18nKey {
     'file.action.paste_blocked_into_self',
     '不能粘贴到该文件夹自身或它的子文件夹',
   ),
+  fileActionAddToSyncIgnore(
+    'file.action.add_to_sync_ignore',
+    '添加到 .pyrsyncignore',
+  ),
+  fileActionAddSelectedToSyncIgnore(
+    'file.action.add_selected_to_sync_ignore',
+    '添加选中的 {count} 个项目到 .pyrsyncignore',
+  ),
   fileActionDownloadSelectedToLocalFolder(
     'file.action.download_selected_to_local_folder',
     '下载选中的 {count} 个项目到本地文件夹 {folder}',
@@ -388,6 +396,22 @@ enum I18nKey {
   fileMessagePasteTargetNotDirectory(
     'file.message.paste_target_not_directory',
     '粘贴目标不是文件夹：{path}',
+  ),
+  fileMessageSyncIgnoreAdded(
+    'file.message.sync_ignore_added',
+    '已添加到 .pyrsyncignore：{count} 个路径',
+  ),
+  fileMessageSyncIgnoreExisting(
+    'file.message.sync_ignore_existing',
+    '已在 .pyrsyncignore 中：{count} 个路径',
+  ),
+  fileMessageSyncIgnoreFailed(
+    'file.message.sync_ignore_failed',
+    '写入 .pyrsyncignore 失败：{error}',
+  ),
+  fileMessageIgnoreNothingAdded(
+    'file.message.ignore_nothing_added',
+    '没有可写入的路径（所选项目不在当前工作区内）',
   ),
   fileMessageCreatedLocalFile(
     'file.message.created_local_file',

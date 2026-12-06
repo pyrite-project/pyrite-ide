@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
 
 /// Name of the ignore list read from the local workspace root.
 ///
@@ -213,3 +214,138 @@ class SyncIgnoreFilter {
 /// `.pyrsyncignore` file itself from folder uploads.
 Future<SyncIgnoreFilter> loadSyncIgnoreFilter(String root) async =>
     SyncIgnoreFilter(rules: await loadSyncIgnoreRules(root), root: root);
+
+// ---------------------------------------------------------------------------
+// Writing the ignore list
+// ---------------------------------------------------------------------------
+
+/// Header written when the file is created.
+///
+/// A bare list of paths with no title invites the file to be deleted as a
+/// leftover; two comment lines are enough to explain what it belongs to and
+/// that it is parsed rather than read by hand.
+const String _syncIgnoreHeader =
+    '# Paths in this file are skipped when syncing this project to the board.\n'
+    '# One workspace-relative path per line; a line starting with # is a comment.\n';
+
+/// What [appendSyncIgnoreEntries] did, so the caller can say it once.
+class SyncIgnoreAppendResult {
+  const SyncIgnoreAppendResult({
+    required this.added,
+    required this.existing,
+    required this.outsideRoot,
+  });
+
+  /// Workspace-relative paths that were written, in input order.
+  final List<String> added;
+
+  /// Paths already present (after the same normalization used for matching).
+  final List<String> existing;
+
+  /// Paths skipped because they are not inside the workspace. Kept as a count
+  /// rather than a list: they cannot be written into a root-relative list, and
+  /// one number is all the message needs.
+  final int outsideRoot;
+
+  bool get isEmpty => added.isEmpty && existing.isEmpty;
+}
+
+/// Adds [absolutePaths] to `<root>/.pyrsyncignore`, creating the file when it
+/// does not exist yet.
+///
+/// Written paths are workspace-relative with `/` separators, because that is
+/// what [SyncIgnorePattern] matches against on every platform. Duplicates are
+/// detected against the existing lines with the same tolerance the parser
+/// applies (`./` prefix, surrounding whitespace, `\` separators), so a line the
+/// user typed by hand is recognized and not written twice. Existing comments
+/// and blank lines are preserved verbatim -- this only appends.
+Future<SyncIgnoreAppendResult> appendSyncIgnoreEntries({
+  required Directory root,
+  required Iterable<String> absolutePaths,
+}) async {
+  final file = File(path.join(root.path, syncIgnoreFileName));
+  var content = '';
+  if (await file.exists()) {
+    // `allowMalformed` mirrors the reader: one stray byte must not stop the
+    // user from adding to a list they can see and edit.
+    content = utf8.decode(await file.readAsBytes(), allowMalformed: true);
+  }
+
+  final seen = <String>{
+    for (final line in const LineSplitter().convert(content))
+      if (!line.trim().startsWith('#')) _normalizeIgnoreEntry(line),
+  }..removeWhere((entry) => entry.isEmpty);
+
+  final added = <String>[];
+  final existing = <String>[];
+  var outsideRoot = 0;
+  final normalizedRoot = path.normalize(root.path);
+  for (final absolutePath in absolutePaths) {
+    final normalized = path.normalize(absolutePath);
+    // A list that is relative to the workspace cannot describe anything
+    // outside it, and silently dropping the item is better than writing a
+    // pattern that would never match.
+    if (!path.isWithin(normalizedRoot, normalized)) {
+      outsideRoot++;
+      continue;
+    }
+    final relative = _normalizeIgnoreEntry(
+      path.relative(normalized, from: normalizedRoot),
+    );
+    if (relative.isEmpty) continue;
+    if (seen.add(relative)) {
+      added.add(relative);
+    } else {
+      existing.add(relative);
+    }
+  }
+
+  if (added.isEmpty) {
+    return SyncIgnoreAppendResult(
+      added: const [],
+      existing: existing,
+      outsideRoot: outsideRoot,
+    );
+  }
+
+  final buffer = StringBuffer();
+  if (content.isEmpty) {
+    buffer.write(_syncIgnoreHeader);
+  } else {
+    buffer.write(content);
+    // A file without a final newline would otherwise glue the new entry onto
+    // the last line the user wrote.
+    if (!content.endsWith('\n')) buffer.write('\n');
+  }
+  for (final entry in added) {
+    buffer.write('$entry\n');
+  }
+  await file.writeAsString(buffer.toString(), flush: true);
+
+  AppLog.i(
+    'sync-ignore',
+    'added ${added.length} entries to ${file.path} '
+        '(${existing.length} already present, $outsideRoot outside root)',
+  );
+  return SyncIgnoreAppendResult(
+    added: added,
+    existing: existing,
+    outsideRoot: outsideRoot,
+  );
+}
+
+/// Compares entries the way the parser reads them: trim, `/` separators, no
+/// leading `./` or `/`, no trailing `/`.
+String _normalizeIgnoreEntry(String value) {
+  var text = value.trim().replaceAll('\\', '/');
+  while (text.startsWith('./')) {
+    text = text.substring(2);
+  }
+  while (text.startsWith('/')) {
+    text = text.substring(1);
+  }
+  while (text.endsWith('/')) {
+    text = text.substring(0, text.length - 1);
+  }
+  return text;
+}

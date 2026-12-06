@@ -14,6 +14,7 @@ import 'package:pyrite_ide/core/services/app.dart';
 import 'package:pyrite_ide/core/services/device/board_sync_plan.dart';
 import 'package:pyrite_ide/core/services/device/board_sync_service.dart';
 import 'package:pyrite_ide/core/services/device/board_sync_ui.dart';
+import 'package:pyrite_ide/core/services/device/sync_ignore.dart';
 import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
 import 'package:pyrite_ide/core/services/file/board_backend.dart';
 import 'package:pyrite_ide/core/services/file/board_provider.dart';
@@ -1197,6 +1198,91 @@ class ProjectFiles extends ConsumerWidget {
     );
   }
 
+  /// Appends the local selection to `.pyrsyncignore` in [localWorkspace].
+  Future<void> _addSelectedLocalItemsToSyncIgnore(
+    BuildContext context,
+    WidgetRef ref,
+    Directory localWorkspace,
+  ) async {
+    final nodes = ref.read(fileProvider.notifier).getSelectedNodes();
+    if (nodes.isEmpty) {
+      showEditorMessage(
+        context,
+        translateForWidget(ref, I18nKey.fileMessageSelectLocalItem),
+      );
+      return;
+    }
+
+    SyncIgnoreAppendResult result;
+    try {
+      result = await appendSyncIgnoreEntries(
+        root: localWorkspace,
+        absolutePaths: [for (final node in nodes) node.id],
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      showIdeError(
+        context,
+        translateForWidgetWithReplacements(
+          ref,
+          I18nKey.fileMessageSyncIgnoreFailed,
+          {'error': error.toString()},
+        ),
+      );
+      return;
+    }
+    // The ignore list changes what a folder upload moves, and the file itself
+    // may have just appeared in the pane; re-reading covers both.
+    await ref.read(localFileItemsProvider.notifier).buildRootFileListItems();
+    if (!context.mounted) return;
+    _showIgnoreAppendResult(
+      context,
+      ref,
+      added: result.added.isEmpty ? null : result.added.length.toString(),
+      existing: result.existing.isEmpty
+          ? null
+          : result.existing.length.toString(),
+      addedKey: I18nKey.fileMessageSyncIgnoreAdded,
+      existingKey: I18nKey.fileMessageSyncIgnoreExisting,
+    );
+  }
+
+  /// Reports what an ignore-list append did in one message.
+  ///
+  /// Both ignore files answer the same two questions ("what was written" and
+  /// "what was already there"), so the phrasing is shared and only the value
+  /// differs: a count for the sync list, the patterns themselves for
+  /// `.gitignore`, where the exact line is what the user may want to check.
+  void _showIgnoreAppendResult(
+    BuildContext context,
+    WidgetRef ref, {
+    required String? added,
+    required String? existing,
+    required I18nKey addedKey,
+    required I18nKey existingKey,
+  }) {
+    final lines = <String>[
+      if (added != null)
+        translateForWidgetWithReplacements(ref, addedKey, {
+          'count': added,
+          'paths': added,
+        }),
+      if (existing != null)
+        translateForWidgetWithReplacements(ref, existingKey, {
+          'count': existing,
+          'paths': existing,
+        }),
+    ];
+    if (lines.isEmpty) {
+      showEditorMessage(
+        context,
+        translateForWidget(ref, I18nKey.fileMessageIgnoreNothingAdded),
+      );
+      return;
+    }
+    showEditorMessage(context, lines.join('\n'));
+  }
+
   Menu _buildLocalNodeMenu(
     BuildContext context,
     WidgetRef ref,
@@ -1414,6 +1500,18 @@ class ProjectFiles extends ConsumerWidget {
               );
             }
           },
+        ),
+        MenuSeparator(),
+        // Both rows act on the selection, so they stay available for a folder
+        // and for a file alike; the sync list accepts either as a path.
+        MenuAction(
+          title: selectedCount > 1
+              ? tr(I18nKey.fileActionAddSelectedToSyncIgnore, {
+                  'count': selectedCount.toString(),
+                })
+              : tr(I18nKey.fileActionAddToSyncIgnore),
+          callback: () =>
+              _addSelectedLocalItemsToSyncIgnore(context, ref, localWorkspace),
         ),
       ],
     );
