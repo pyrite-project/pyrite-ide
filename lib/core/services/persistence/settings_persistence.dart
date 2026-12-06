@@ -89,7 +89,14 @@ class SettingsPersistedData {
   final String cancelShortcut;
   final String webReplHost;
   final int webReplPort;
-  final String webReplPassword;
+
+  /// The plaintext WebREPL password an older build wrote into this file.
+  ///
+  /// Read only for the one-time migration into the OS secret store; it is
+  /// deliberately absent from [toJson], because a file every process running
+  /// as the user can read is the wrong place for a password. The first save
+  /// after the upgrade drops the key for good.
+  final String legacyWebReplPassword;
   final bool microPythonStubsEnabled;
   final bool microPythonStubsAutoDetectLayers;
   final List<MicroPythonStubsLayer> microPythonStubsLayers;
@@ -160,7 +167,7 @@ class SettingsPersistedData {
     this.cancelShortcut = 'Esc',
     this.webReplHost = '',
     this.webReplPort = 8266,
-    this.webReplPassword = '',
+    this.legacyWebReplPassword = '',
     this.microPythonStubsEnabled = false,
     this.microPythonStubsAutoDetectLayers = false,
     this.microPythonStubsLayers = const [],
@@ -232,7 +239,6 @@ class SettingsPersistedData {
     'cancelShortcut': cancelShortcut,
     'webReplHost': webReplHost,
     'webReplPort': webReplPort,
-    'webReplPassword': webReplPassword,
     'microPythonStubsEnabled': microPythonStubsEnabled,
     'microPythonStubsAutoDetectLayers': microPythonStubsAutoDetectLayers,
     'microPythonStubsLayers': microPythonStubsLayers
@@ -332,7 +338,9 @@ class SettingsPersistedData {
     cancelShortcut: json['cancelShortcut'] as String? ?? 'Esc',
     webReplHost: json['webReplHost'] as String? ?? '',
     webReplPort: json['webReplPort'] as int? ?? 8266,
-    webReplPassword: json['webReplPassword'] as String? ?? '',
+    // Never written again; kept as an input so the upgrade path can move the
+    // value into the secret store instead of losing it.
+    legacyWebReplPassword: json['webReplPassword'] as String? ?? '',
     microPythonStubsEnabled: json['microPythonStubsEnabled'] as bool? ?? false,
     microPythonStubsAutoDetectLayers:
         json['microPythonStubsAutoDetectLayers'] as bool? ?? false,
@@ -399,9 +407,18 @@ class SettingsPersistedData {
 }
 
 class SettingsPersistence {
+  SettingsPersistence({Future<File> Function()? fileResolver})
+    : _fileResolver = fileResolver;
+
   static const _fileName = 'settings.json';
 
+  /// Overridable so a test can point the store at a temporary directory; the
+  /// default resolves the real profile's application support directory.
+  final Future<File> Function()? _fileResolver;
+
   Future<File> get _file async {
+    final resolver = _fileResolver;
+    if (resolver != null) return resolver();
     final dir = await getApplicationSupportDirectory();
     final subDir = Directory('${dir.path}/data');
     if (!await subDir.exists()) await subDir.create(recursive: true);

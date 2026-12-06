@@ -15,6 +15,7 @@ import 'package:pyrite_ide/core/sdk/plugin_event_bus.dart';
 import 'package:pyrite_ide/core/sdk/plugin_event_bus_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_manager_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_package_compatibility.dart';
+import 'package:pyrite_ide/core/sdk/plugin_package_permissions.dart';
 import 'package:pyrite_ide/core/sdk/plugin_resources.dart';
 import 'package:pyrite_ide/core/sdk/plugin_run_manager.dart';
 import 'package:pyrite_ide/core/sdk/plugin_run_manager_provider.dart';
@@ -245,6 +246,35 @@ class Plugins extends ConsumerWidget {
         if (!context.mounted) return;
       }
 
+      // Installing grants every permission the manifest declares, and the
+      // settings/SDK surface has no per-permission prompt. The list is read
+      // from the package before it is unzipped into the plugin directory, so
+      // the user can still say no.
+      final summary = await inspectPluginPackagePermissions(zipPath);
+      if (summary != null) {
+        if (!context.mounted) return;
+        final existing = summary.id == null
+            ? null
+            : ref.read(pluginManagerProvider)[summary.id];
+        final installed = _installedPermissionIds(
+          existing?.declaredPermissions,
+        );
+        final added = [
+          for (final permission in summary.permissions)
+            if (!installed.contains(permission)) permission,
+        ];
+        final confirmed = await _confirmPluginPermissions(
+          context,
+          ref,
+          pluginName: summary.name ?? summary.id ?? '',
+          permissions: summary.permissions,
+          addedPermissions: existing == null ? const [] : added,
+          isUpdate: existing != null,
+        );
+        if (confirmed != true) return;
+        if (!context.mounted) return;
+      }
+
       // Install progress is reported by the persistent status-bar indicator
       // (pluginInstallProgressProvider); only the outcome surfaces here.
       await ref
@@ -295,6 +325,101 @@ class Plugins extends ConsumerWidget {
         ),
       ],
     ),
+  );
+
+  /// Flattens an installed plugin's permission map into `resource.action` ids.
+  Set<String> _installedPermissionIds(Map<String, List<String>>? permissions) {
+    if (permissions == null) return const {};
+    return {
+      for (final entry in permissions.entries)
+        for (final action in entry.value) '${entry.key}.$action',
+    };
+  }
+
+  /// Shows what the package asks for and lets the user refuse.
+  ///
+  /// An update whose manifest asks for more than the installed version did
+  /// lists the additions separately: a plugin silently widening its reach on
+  /// an update is exactly the case the confirmation exists for.
+  Future<bool?> _confirmPluginPermissions(
+    BuildContext context,
+    WidgetRef ref, {
+    required String pluginName,
+    required List<String> permissions,
+    required List<String> addedPermissions,
+    required bool isUpdate,
+  }) => showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      final monoStyle = Theme.of(
+        dialogContext,
+      ).textTheme.bodySmall?.copyWith(fontFamily: 'monospace', fontSize: 12);
+      return AlertDialog(
+        title: UseText(
+          isUpdate
+              ? I18nKey.pluginsPermissionsUpdateTitle
+              : I18nKey.pluginsPermissionsTitle,
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  translateForWidgetWithReplacements(
+                    ref,
+                    isUpdate
+                        ? I18nKey.pluginsPermissionsUpdateMessage
+                        : I18nKey.pluginsPermissionsMessage,
+                    {'name': pluginName},
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (permissions.isEmpty)
+                  Text(
+                    translateForWidget(
+                      ref,
+                      I18nKey.pluginsDetailPermissionsNone,
+                    ),
+                  )
+                else
+                  ...permissions.map(
+                    (permission) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(permission, style: monoStyle),
+                    ),
+                  ),
+                if (addedPermissions.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    translateForWidget(ref, I18nKey.pluginsPermissionsAdded),
+                  ),
+                  const SizedBox(height: 4),
+                  ...addedPermissions.map(
+                    (permission) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(permission, style: monoStyle),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const UseText(I18nKey.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const UseText(I18nKey.pluginsPermissionsInstall),
+          ),
+        ],
+      );
+    },
   );
 
   void _handleMenuAction(

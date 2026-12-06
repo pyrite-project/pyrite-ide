@@ -17,6 +17,7 @@ import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/file_transfer_mode_provider.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
 import 'package:pyrite_ide/core/services/keybindings.dart';
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
 import 'package:pyrite_ide/core/services/persistence/app_persistence.dart';
 import 'package:pyrite_ide/core/services/persistence/data_contributions_persistence.dart';
 import 'package:pyrite_ide/core/services/persistence/editor/tabs_persistence.dart';
@@ -24,6 +25,8 @@ import 'package:pyrite_ide/core/services/persistence/file/project_persistence.da
 import 'package:pyrite_ide/core/services/persistence/function_page_persistence.dart';
 import 'package:pyrite_ide/core/services/persistence/persistence_models.dart';
 import 'package:pyrite_ide/core/services/persistence/settings_persistence.dart';
+import 'package:pyrite_ide/core/services/security/secret_store.dart';
+import 'package:pyrite_ide/core/services/security/secret_store_provider.dart';
 import 'package:pyrite_ide/core/services/serial/hardware_reset_provider.dart';
 import 'package:pyrite_ide/core/services/serial/repl_mode_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_provider.dart';
@@ -147,6 +150,7 @@ class PersistenceManager {
     FunctionPagePersistence? functionPagePersistence,
     ProjectPersistence? projectPersistence,
     TabsPersistence? tabsPersistence,
+    SecretStore? secretStore,
   }) : appPersistence = appPersistence ?? AppPersistence(),
        dataContributionsPersistence =
            dataContributionsPersistence ?? DataContributionsPersistence(),
@@ -154,7 +158,8 @@ class PersistenceManager {
        functionPagePersistence =
            functionPagePersistence ?? FunctionPagePersistence(),
        projectPersistence = projectPersistence ?? ProjectPersistence(),
-       tabsPersistence = tabsPersistence ?? TabsPersistence();
+       tabsPersistence = tabsPersistence ?? TabsPersistence(),
+       secretStore = secretStore ?? createPlatformSecretStore();
 
   final AppPersistence appPersistence;
   final DataContributionsPersistence dataContributionsPersistence;
@@ -162,6 +167,23 @@ class PersistenceManager {
   final FunctionPagePersistence functionPagePersistence;
   final ProjectPersistence projectPersistence;
   final TabsPersistence tabsPersistence;
+
+  /// Where the WebREPL password lives, instead of `settings.json`.
+  final SecretStore secretStore;
+
+  /// Secret-store key for the WebREPL password.
+  ///
+  /// Also the key the one-time migration writes, so an upgraded install and a
+  /// fresh one end up in the same place.
+  static const webReplSecretKey = 'webrepl.password';
+
+  /// Value last handed to [secretStore].
+  ///
+  /// Saves run on a timer, so without this every tick would rewrite the entry
+  /// (a DPAPI call plus a file write) even when the password never moved. It
+  /// starts at the empty string for the same reason: the state a fresh install
+  /// restores is "no password", and writing that would be a no-op delete.
+  String? _syncedWebReplPassword = '';
 
   /// Serialized payload last written for each store.
   ///
@@ -192,6 +214,7 @@ class PersistenceManager {
     final project = await projectPersistence.load();
     final tabsData = await tabsPersistence.load();
     final dataContributions = await dataContributionsPersistence.load();
+    final webReplPassword = await restoreWebReplPassword(settings);
 
     return PersistedData(
       themeMode: app?.themeMode ?? 'system',
@@ -286,7 +309,7 @@ class PersistenceManager {
       cancelShortcut: settings?.cancelShortcut ?? 'Esc',
       webReplHost: settings?.webReplHost ?? '',
       webReplPort: settings?.webReplPort ?? 8266,
-      webReplPassword: settings?.webReplPassword ?? '',
+      webReplPassword: webReplPassword,
       microPythonStubsEnabled: settings?.microPythonStubsEnabled ?? false,
       microPythonStubsAutoDetectLayers:
           settings?.microPythonStubsAutoDetectLayers ?? false,
@@ -298,6 +321,48 @@ class PersistenceManager {
       hardwareResetStrategy: settings?.hardwareResetStrategy ?? 'disabled',
       dataContributions: dataContributions ?? const [],
     );
+  }
+
+  /// Reads the WebREPL password from the secret store, migrating the copy an
+  /// older build left in `settings.json`.
+  ///
+  /// The migration runs at most once per install: the store's value wins as
+  /// soon as it exists, and the next save rewrites `settings.json` without the
+  /// legacy key. If the store refuses the write, the plaintext value is still
+  /// returned so the feature keeps working and the next launch retries — a
+  /// failed migration must not silently forget the user's password.
+  Future<String> restoreWebReplPassword(SettingsPersistedData? settings) async {
+    final stored = await secretStore.read(webReplSecretKey);
+    if (stored != null) {
+      _syncedWebReplPassword = stored;
+      return stored;
+    }
+    final legacy = settings?.legacyWebReplPassword ?? '';
+    if (legacy.isEmpty) {
+      _syncedWebReplPassword = '';
+      return '';
+    }
+    await secretStore.write(webReplSecretKey, legacy);
+    _syncedWebReplPassword = legacy;
+    // Deliberately no value in this record: the point of the change is that
+    // the password never reaches a log.
+    AppLog.i(
+      'security',
+      'moved the legacy WebREPL password from settings.json into the secret store',
+    );
+    return legacy;
+  }
+
+  /// Mirrors the password provider into the secret store when it changed.
+  Future<void> _syncWebReplPassword(ProviderContainer container) async {
+    final password = container.read(webReplPassword);
+    if (_syncedWebReplPassword == password) return;
+    if (password.isEmpty) {
+      await secretStore.delete(webReplSecretKey);
+    } else {
+      await secretStore.write(webReplSecretKey, password);
+    }
+    _syncedWebReplPassword = password;
   }
 
   /// Applies the settings a previous session left behind to [container].
@@ -554,7 +619,6 @@ class PersistenceManager {
           ),
           webReplHost: container.read(webReplHost),
           webReplPort: container.read(webReplPort),
-          webReplPassword: container.read(webReplPassword),
           microPythonStubsEnabled: container.read(microPythonStubsEnabled),
           microPythonStubsAutoDetectLayers: container.read(
             microPythonStubsAutoDetectLayers,
@@ -572,6 +636,9 @@ class PersistenceManager {
         (data) => data.toJson(),
         (data, encoded) => settingsPersistence.save(data, encoded: encoded),
       ),
+      // A separate sink from settings.json: the password must never be part of
+      // the file a save schedules every second.
+      _syncWebReplPassword(container),
       _saveStore<FunctionPagePersistedData>(
         'functionPage',
         FunctionPagePersistedData(

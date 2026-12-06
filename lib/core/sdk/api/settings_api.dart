@@ -496,14 +496,12 @@ class SettingsRegistry {
       setter: (ref, v) =>
           ref.read(webReplPort.notifier).state = (v as num).toInt(),
     ),
-    _SettingEntry(
-      name: 'webrepl.password',
-      type: 'string',
-      provider: webReplPassword,
-      getter: (ref) => ref.read(webReplPassword),
-      setter: (ref, v) =>
-          ref.read(webReplPassword.notifier).state = v.toString(),
-    ),
+    // `webrepl.password` used to be readable and writable here. It was removed
+    // because it handed the board's password to every installed plugin,
+    // including ones that never declared a permission for it: the settings API
+    // has no per-setting permission check. The host and port stay available so
+    // a plugin can show or configure the endpoint; the password now lives in
+    // the OS secret store and only the settings page can read it.
     _SettingEntry(
       name: 'serial.default_baud_rate',
       type: 'int',

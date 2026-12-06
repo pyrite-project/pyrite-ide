@@ -326,6 +326,11 @@ class PersistedData {
   final String cancelShortcut;
   final String webReplHost;
   final int webReplPort;
+
+  /// The WebREPL password, hydrated from the OS secret store at load time.
+  ///
+  /// It is never part of any JSON file: the host and port live in
+  /// `settings.json`, the password lives in the security secret store.
   final String webReplPassword;
   final bool microPythonStubsEnabled;
   final bool microPythonStubsAutoDetectLayers;

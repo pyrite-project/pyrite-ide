@@ -169,10 +169,7 @@ enum I18nKey {
   ),
   pluginsInstallAnyway('plugins.install_anyway', '仍要安装'),
   pluginsPermissionsTitle('plugins.permissions.title', '确认插件权限'),
-  pluginsPermissionsUpdateTitle(
-    'plugins.permissions.update_title',
-    '确认插件更新权限',
-  ),
+  pluginsPermissionsUpdateTitle('plugins.permissions.update_title', '确认插件更新权限'),
   pluginsPermissionsMessage(
     'plugins.permissions.message',
     '安装「{name}」后，插件将获得以下 IDE 资源访问权限：',
@@ -1112,10 +1109,7 @@ enum I18nKey {
   gitPrune('git.action.prune', '清理'),
   gitCredentialNone('git.credentials.none', '无'),
   gitForgetCredentials('git.credentials.forget', '忘记已保存凭据'),
-  gitForgetCredentialsTitle(
-    'git.credentials.forget_title',
-    '忘记已保存凭据',
-  ),
+  gitForgetCredentialsTitle('git.credentials.forget_title', '忘记已保存凭据'),
   gitForgetCredentialsMessage(
     'git.credentials.forget_message',
     '将从系统安全存储中删除已保存的 Git 凭据（令牌与私钥口令）。此操作不可撤销。',
