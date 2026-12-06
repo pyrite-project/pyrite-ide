@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -14,6 +15,7 @@ import 'package:pyrite_ide/core/constants/selection.dart';
 import 'package:pyrite_ide/core/models/editor.dart';
 import 'package:pyrite_ide/core/services/editor/editor_controller_provider.dart';
 import 'package:pyrite_ide/core/services/editor/editor_split.dart';
+import 'package:pyrite_ide/core/services/editor/repl_ansi_palette.dart';
 import 'package:pyrite_ide/core/services/editor/repl_completion_controller.dart';
 import 'package:pyrite_ide/core/services/editor/repl_input_controller.dart';
 import 'package:pyrite_ide/core/services/editor/repl_lsp_completion_source.dart';
@@ -148,6 +150,7 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
   List<TracebackFrameRange>? _transcriptFrameRangeCache;
   String _promptFilterPending = '';
   int _displayAnsiState = 0;
+  String _displayAnsiParameters = '';
   bool _displayAtLineStart = true;
   bool _managedOutputAtLineStart = true;
   bool _hasClaimedInitialFocus = false;
@@ -642,8 +645,9 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
   /// Notes in the transcript that a frame's file could not be located.
   ///
   /// Rendered as an ordinary output line rather than a dialog so it stays in the
-  /// scrollback, where the traceback that prompted it still is. No colour is
-  /// attempted: the transcript drops ANSI escapes instead of rendering them.
+  /// scrollback, where the traceback that prompted it still is. It is written
+  /// without SGR, so it takes the plain output style and reads as the console's
+  /// own note rather than as something the device printed.
   void _reportUnresolvedFrame(String file) {
     _transcript.append('\r\ncannot locate $file — no matching file here\r\n');
     _managedOutputAtLineStart = true;
@@ -822,57 +826,125 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
   /// recognizer rebuilt on every transcript append is exactly how those leak.
   /// The tap is resolved from the tap position against these same offsets by
   /// [\_ReplSurfaceState._handleTranscriptTap].
+  /// Builds the transcript's inline spans, layering prompt and traceback
+  /// styling over the SGR colours the device printed.
+  ///
+  /// The three sources are merged on one boundary set rather than applied one
+  /// after another: a [TextSpan] cannot be split by the renderer, so an ANSI
+  /// run that crossed a prompt or a frame would paint over it. The priority is
+  /// frame > prompt > ANSI > base output style — a traceback link is the thing
+  /// the user is asked to click, and the prompt is the console's own chrome, so
+  /// both outrank whatever colour the device chose for its text. Adjacent
+  /// stretches with the same style are merged, keeping one span per colour
+  /// change rather than one per boundary. The plain text of the result is
+  /// exactly [ReplTranscriptController.text], which is what the selection and
+  /// traceback offsets are measured against.
   TextSpan _buildTranscriptSpan(
     TextStyle outputStyle,
     TextStyle promptStyle,
     TextStyle frameStyle,
   ) {
     final text = _transcript.text;
+    if (text.isEmpty) return TextSpan(style: outputStyle);
+    final length = text.length;
+    final prompts = <({int start, int end})>[
+      for (final match in RegExp(
+        r'^(>>> |\.\.\. )',
+        multiLine: true,
+      ).allMatches(text))
+        (start: match.start, end: match.end),
+    ];
+    final frames = _transcriptFrameRanges();
+    final ansiRuns = _transcript.ansiRuns;
+    final palette = replAnsiPalette(Theme.of(context).brightness);
+
+    final boundaries = SplayTreeSet<int>()
+      ..add(0)
+      ..add(length);
+    void addBounds(int start, int end) {
+      if (start >= end) return;
+      boundaries
+        ..add(start.clamp(0, length))
+        ..add(end.clamp(0, length));
+    }
+
+    for (final range in prompts) {
+      addBounds(range.start, range.end);
+    }
+    for (final range in frames) {
+      addBounds(range.start, range.end);
+    }
+    for (final run in ansiRuns) {
+      addBounds(run.start, run.end);
+    }
+
+    final points = boundaries.toList(growable: false);
     final spans = <InlineSpan>[];
-    final matches = <({int start, int end, InlineSpan span})>[];
+    final buffer = StringBuffer();
+    TextStyle? currentStyle;
+    var promptIndex = 0;
+    var frameIndex = 0;
+    var ansiIndex = 0;
 
-    final promptPattern = RegExp(r'^(>>> |\.\.\. )', multiLine: true);
-    for (final match in promptPattern.allMatches(text)) {
-      matches.add((
-        start: match.start,
-        end: match.end,
-        span: TextSpan(text: match.group(0), style: promptStyle),
-      ));
+    void flush() {
+      if (buffer.isEmpty) return;
+      spans.add(TextSpan(text: buffer.toString(), style: currentStyle));
+      buffer.clear();
     }
 
-    for (final range in _transcriptFrameRanges()) {
-      matches.add((
-        start: range.start,
-        end: range.end,
-        span: TextSpan(
-          text: text.substring(range.start, range.end),
-          style: frameStyle,
-        ),
-      ));
-    }
-
-    matches.sort((a, b) => a.start.compareTo(b.start));
-
-    var offset = 0;
-    for (final match in matches) {
-      // A prompt and a frame cannot overlap, but a malformed frame line could
-      // still collide with a neighbouring match; skipping keeps the spans
-      // monotonic rather than emitting a backwards range.
-      if (match.start < offset) continue;
-      if (match.start > offset) {
-        spans.add(
-          TextSpan(
-            text: text.substring(offset, match.start),
-            style: outputStyle,
-          ),
-        );
+    for (var index = 0; index < points.length - 1; index++) {
+      final start = points[index];
+      final end = points[index + 1];
+      if (start >= end) continue;
+      // Each list is sorted and disjoint, so one forward cursor per source is
+      // enough; the boundary set guarantees a segment is entirely inside or
+      // entirely outside every range.
+      while (promptIndex < prompts.length &&
+          prompts[promptIndex].end <= start) {
+        promptIndex++;
       }
-      spans.add(match.span);
-      offset = match.end;
+      while (frameIndex < frames.length && frames[frameIndex].end <= start) {
+        frameIndex++;
+      }
+      while (ansiIndex < ansiRuns.length && ansiRuns[ansiIndex].end <= start) {
+        ansiIndex++;
+      }
+      final inPrompt =
+          promptIndex < prompts.length &&
+          prompts[promptIndex].start <= start &&
+          prompts[promptIndex].end >= end;
+      final inFrame =
+          frameIndex < frames.length &&
+          frames[frameIndex].start <= start &&
+          frames[frameIndex].end >= end;
+      final run =
+          ansiIndex < ansiRuns.length &&
+              ansiRuns[ansiIndex].start <= start &&
+              ansiRuns[ansiIndex].end >= end
+          ? ansiRuns[ansiIndex]
+          : null;
+      final TextStyle style;
+      if (inFrame) {
+        style = frameStyle;
+      } else if (inPrompt) {
+        style = promptStyle;
+      } else if (run != null) {
+        style = replAnsiTextStyle(
+          base: outputStyle,
+          ansi: run.style,
+          palette: palette,
+          background: widget.backgroundColor,
+        );
+      } else {
+        style = outputStyle;
+      }
+      if (style != currentStyle) {
+        flush();
+        currentStyle = style;
+      }
+      buffer.write(text.substring(start, end));
     }
-    if (offset < text.length) {
-      spans.add(TextSpan(text: text.substring(offset), style: outputStyle));
-    }
+    flush();
     return TextSpan(children: spans, style: outputStyle);
   }
 
@@ -988,6 +1060,7 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
       _runtimeCompletionCache.clear();
       _flushPromptFilter();
       _displayAnsiState = 0;
+      _displayAnsiParameters = '';
       _tracker.reset();
     }
   }
@@ -1707,6 +1780,7 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
     _signature.dismiss();
     _promptFilterPending = '';
     _displayAnsiState = 0;
+    _displayAnsiParameters = '';
     _pendingDeviceEcho = null;
     _runtimeCompletionCache.clear();
     _displayAtLineStart = true;
@@ -1827,20 +1901,30 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
     _scheduleScrollToBottom();
   }
 
+  /// Feeds device output into the transcript, keeping SGR colouring and
+  /// filtering the prompt echo out of the visible text.
+  ///
+  /// The filter works on the visible stream, so the escape sequences are
+  /// carried inside [_promptFilterPending] and flagged as zero-width when that
+  /// buffer is drained: the prompt is still recognised by its visible `>>> `
+  /// prefix, and the SGR that arrived before or after it keeps its position
+  /// relative to the text that survives. Other CSI and OSC sequences are still
+  /// discarded here — only SGR has a meaning for a transcript that does not lay
+  /// out a terminal grid.
   void _appendFilteredDeviceOutput(String data) {
-    final visible = StringBuffer();
     for (final code in data.codeUnits) {
       if (_displayAnsiState == 0) {
         if (code == 0x1b) {
           _displayAnsiState = 1;
-        } else {
-          visible.writeCharCode(code);
+        } else if (!_swallowEcho(String.fromCharCode(code))) {
+          _promptFilterPending += String.fromCharCode(code);
         }
         continue;
       }
       if (_displayAnsiState == 1) {
         if (code == 0x5b) {
           _displayAnsiState = 2;
+          _displayAnsiParameters = '';
         } else if (code == 0x5d) {
           _displayAnsiState = 3;
         } else {
@@ -1849,7 +1933,17 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
         continue;
       }
       if (_displayAnsiState == 2) {
-        if (code >= 0x40 && code <= 0x7e) _displayAnsiState = 0;
+        if (code >= 0x40 && code <= 0x7e) {
+          if (code == 0x6d) {
+            _promptFilterPending +=
+                '\x1b[$_displayAnsiParameters'
+                'm';
+          }
+          _displayAnsiState = 0;
+          _displayAnsiParameters = '';
+        } else {
+          _displayAnsiParameters += String.fromCharCode(code);
+        }
         continue;
       }
       if (_displayAnsiState == 3) {
@@ -1867,22 +1961,17 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
       }
     }
 
-    var displayData = visible.toString();
-    final pendingEcho = _pendingDeviceEcho;
-    if (pendingEcho != null && displayData.isNotEmpty) {
-      if (pendingEcho.startsWith(displayData)) {
-        _pendingDeviceEcho = pendingEcho.substring(displayData.length);
-        displayData = '';
-      } else if (displayData.startsWith(pendingEcho)) {
-        displayData = displayData.substring(pendingEcho.length);
-        _pendingDeviceEcho = null;
-      } else {
-        _pendingDeviceEcho = null;
-      }
-    }
-    _promptFilterPending += displayData;
     final output = StringBuffer();
     while (_promptFilterPending.isNotEmpty) {
+      // Every queued escape sequence is a complete SGR, so it can be skipped
+      // verbatim: it paints the text after it and never starts a prompt.
+      if (_promptFilterPending.startsWith('\x1b[')) {
+        final end = _promptFilterPending.indexOf('m');
+        if (end < 0) break;
+        output.write(_promptFilterPending.substring(0, end + 1));
+        _promptFilterPending = _promptFilterPending.substring(end + 1);
+        continue;
+      }
       if (_displayAtLineStart &&
           (_promptFilterPending.startsWith('>>> ') ||
               _promptFilterPending.startsWith('... '))) {
@@ -1902,6 +1991,26 @@ class _ReplSurfaceState extends ConsumerState<ReplSurface> {
       _displayAtLineStart = rune == 0x0a || rune == 0x0d;
     }
     if (output.isNotEmpty) _transcript.append(output.toString());
+  }
+
+  /// Whether [char] is part of the device echoing back what we just sent.
+  ///
+  /// The comparison is character by character rather than chunk by chunk so an
+  /// echo can straddle a transport chunk without losing the rest of it.
+  bool _swallowEcho(String char) {
+    final echo = _pendingDeviceEcho;
+    if (echo == null) return false;
+    if (echo.isEmpty) {
+      _pendingDeviceEcho = null;
+      return false;
+    }
+    if (echo.startsWith(char)) {
+      final rest = echo.substring(char.length);
+      _pendingDeviceEcho = rest.isEmpty ? null : rest;
+      return true;
+    }
+    _pendingDeviceEcho = null;
+    return false;
   }
 
   void _flushPromptFilter() {

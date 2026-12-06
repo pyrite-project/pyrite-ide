@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pyrite_ide/core/services/editor/repl_ansi_palette.dart';
 import 'package:pyrite_ide/core/services/editor/repl_input_controller.dart';
 import 'package:pyrite_ide/core/services/editor/terminal.dart';
 import 'package:pyrite_ide/features/function_page/repl_surface.dart';
@@ -214,6 +215,45 @@ void main() {
 
     expect(find.byType(EditableText), findsOneWidget);
     expect(find.text('>>> '), findsOneWidget);
+  });
+
+  testWidgets('renders SGR colours and leaves the text untouched', (
+    tester,
+  ) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await _pumpSurface(tester, container: container);
+
+    writeReplOutput(
+      '\x1b[31mred\x1b[0m and \x1b[1;34mbold blue\x1b[0m\r\n>>> ',
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final transcript = container.read(replTranscriptControllerProvider);
+    expect(transcript.text, 'red and bold blue\n');
+
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byType(RichText).first,
+    );
+    // The escape sequences never reach the paragraph, so selection and
+    // traceback offsets still point at the same characters.
+    expect(paragraph.text.toPlainText(), transcript.text);
+    expect(paragraph.text.toPlainText(), isNot(contains('\x1b')));
+
+    final palette = replAnsiPalette(
+      Theme.of(tester.element(find.byType(ReplSurface))).brightness,
+    );
+    final redStyle = paragraph.text
+        .getSpanForPosition(const TextPosition(offset: 0))!
+        .style!;
+    expect(redStyle.color, palette[1]);
+
+    final boldStyle = paragraph.text
+        .getSpanForPosition(const TextPosition(offset: 8))!
+        .style!;
+    expect(boldStyle.color, palette[4]);
+    expect(boldStyle.fontWeight, FontWeight.w700);
   });
 
   testWidgets('keeps submitted text in IDE state until Enter', (tester) async {
