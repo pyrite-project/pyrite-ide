@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:git2dart/git2dart.dart' as git;
 import 'package:path/path.dart' as p;
+import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/search/project_file_index.dart';
 
 void main() {
@@ -114,5 +116,120 @@ void main() {
     await writeFile('main.py');
 
     expect(await scanProjectFiles(root, limit: 0), isEmpty);
+  });
+
+  group('projectFileIndexProvider cache', () {
+    late ProviderContainer container;
+    late ProjectFileIndexCache cache;
+    late DateTime clock;
+    late int walks;
+
+    setUp(() {
+      clock = DateTime(2026, 1, 1, 12);
+      walks = 0;
+      cache = ProjectFileIndexCache(
+        scan: (dir, {limit = projectFileIndexLimit}) {
+          walks++;
+          return scanProjectFiles(dir, limit: limit);
+        },
+        clock: () => clock,
+      );
+      container = ProviderContainer(
+        overrides: [projectFileIndexCacheProvider.overrideWithValue(cache)],
+      );
+      addTearDown(container.dispose);
+      container.read(fileProvider.notifier).setDirectory(root);
+    });
+
+    /// One palette opening: a listener keeps the auto-dispose provider alive
+    /// until the read resolves, then closing it is the panel closing.
+    Future<List<ProjectFileEntry>> readIndex() async {
+      final subscription = container.listen(
+        projectFileIndexProvider,
+        (_, _) {},
+      );
+      try {
+        return await container.read(projectFileIndexProvider.future);
+      } finally {
+        subscription.close();
+      }
+    }
+
+    test('re-opening the palette reuses the walk for the same root', () async {
+      await writeFile('main.py');
+      await writeFile('lib/ui/widget.dart');
+
+      final first = await readIndex();
+      expect(first.map((e) => e.relativePath), [
+        'lib/ui/widget.dart',
+        'main.py',
+      ]);
+      expect(walks, 1);
+
+      final second = await readIndex();
+
+      expect(
+        second.map((e) => e.relativePath),
+        first.map((e) => e.relativePath),
+      );
+      expect(walks, 1);
+    });
+
+    test('a revision bump re-walks and picks up the new paths', () async {
+      await writeFile('main.py');
+      await readIndex();
+      expect(walks, 1);
+
+      await writeFile('added.py');
+      refreshProjectFileIndex(container.read(fileProvider.notifier).ref);
+
+      final entries = await readIndex();
+
+      expect(entries.map((e) => e.relativePath), contains('added.py'));
+      expect(walks, 2);
+    });
+
+    test('switching workspace roots re-walks for the new root', () async {
+      await writeFile('main.py');
+      await readIndex();
+      expect(walks, 1);
+
+      final other = await Directory.systemTemp.createTemp('pyrite_other_');
+      addTearDown(() async {
+        if (await other.exists()) await other.delete(recursive: true);
+      });
+      await File(p.join(other.path, 'other.py')).writeAsString('');
+      container.read(fileProvider.notifier).setDirectory(other);
+
+      final entries = await readIndex();
+
+      expect(entries.map((e) => e.relativePath), ['other.py']);
+      expect(walks, 2);
+    });
+
+    test('a stale index is served first and refreshed in the '
+        'background', () async {
+      await writeFile('main.py');
+      await readIndex();
+      expect(walks, 1);
+
+      await writeFile('late.py');
+      clock = clock.add(projectFileIndexFreshness + const Duration(seconds: 1));
+
+      final stale = await readIndex();
+      // The re-open answered from the cached rows while a walk runs behind it.
+      expect(stale.map((e) => e.relativePath), ['main.py']);
+
+      // A second opening during the walk shares it, or sees its result; either
+      // way there is no third walk.
+      await readIndex();
+      expect(walks, 2);
+
+      await cache.pendingRefresh;
+
+      final refreshed = await readIndex();
+      expect(refreshed.map((e) => e.relativePath), ['late.py', 'main.py']);
+      expect(walks, 2);
+    });
   });
 }
