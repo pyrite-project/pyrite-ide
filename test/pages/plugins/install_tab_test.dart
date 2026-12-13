@@ -36,10 +36,18 @@ PluginRegistryRelease _release({
 );
 
 class _Client extends PluginRegistryClient {
-  _Client(this.release, {this.downloadError});
+  _Client(
+    this.release, {
+    this.downloadError,
+    this.published = const PublishedPluginOrigins(),
+  });
 
   final PluginRegistryRelease release;
   final Object? downloadError;
+  final PublishedPluginOrigins published;
+
+  @override
+  Future<PublishedPluginOrigins> fetchPublishedOrigins() async => published;
 
   @override
   Future<PluginRegistryRelease> fetchRelease(
@@ -68,6 +76,15 @@ class _Trusted extends TrustedPluginOrigins {
 
   @override
   Future<void> trust(String origin) async {}
+
+  PublishedPluginOrigins published = const PublishedPluginOrigins();
+
+  @override
+  Future<PublishedPluginOrigins> loadPublished() async => published;
+
+  @override
+  Future<void> savePublished(PublishedPluginOrigins lists) async =>
+      published = lists;
 }
 
 String _t(I18nKey key) => key.fallback;
@@ -109,6 +126,7 @@ void main() {
                 supportDirectory: () async => support,
               ),
               downloadRoot: () async => temp,
+              currentPlatform: 'windows',
             );
             unawaited(controller.load());
             return controller;
@@ -134,9 +152,30 @@ void main() {
     await pumpTab(tester, _Client(_release()));
 
     expect(find.textContaining('Hello'), findsWidgets);
-    expect(find.text('editor.read'), findsOneWidget);
+    expect(find.text(_t(I18nKey.pluginPermissionEditorRead)), findsOneWidget);
+    expect(find.text('editor.read'), findsNothing);
+    expect(find.text('Windows'), findsOneWidget);
     expect(find.text('https://forum.example'), findsOneWidget);
+    expect(find.text(_t(I18nKey.pluginInstallTrustApproved)), findsOneWidget);
     expect(enabled(tester), isTrue);
+  });
+
+  testWidgets('a blocked site offers no way to install', (tester) async {
+    await pumpTab(
+      tester,
+      _Client(
+        _release(),
+        published: const PublishedPluginOrigins(
+          blocked: {'https://forum.example'},
+        ),
+      ),
+      trusted: false,
+    );
+
+    expect(find.text(_t(I18nKey.pluginInstallTrustBlocked)), findsOneWidget);
+    expect(find.text(_t(I18nKey.pluginInstallSourceBlocked)), findsOneWidget);
+    expect(find.text(_t(I18nKey.pluginInstallTrustSource)), findsNothing);
+    expect(enabled(tester), isFalse);
   });
 
   testWidgets('installs and reports success', (tester) async {

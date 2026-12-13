@@ -103,7 +103,7 @@ void main() {
         translate,
         const PluginModeration(level: 'advisory', severity: 'critical'),
       ),
-      '${I18nKey.pluginInstallSeverityCritical.fallback} · '
+      '${I18nKey.pluginInstallSeverityCritical.fallback}'
       '${I18nKey.pluginInstallLevelAdvisory.fallback}',
     );
     expect(

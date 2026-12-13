@@ -30,12 +30,26 @@ PluginRegistryRelease _release({
 );
 
 class _FakeClient extends PluginRegistryClient {
-  _FakeClient(this.release, {this.fetchError, this.downloadError});
+  _FakeClient(
+    this.release, {
+    this.fetchError,
+    this.downloadError,
+    this.published = const PublishedPluginOrigins(),
+    this.publishedError,
+  });
 
   final PluginRegistryRelease release;
   final Object? fetchError;
   final Object? downloadError;
+  final PublishedPluginOrigins published;
+  final Object? publishedError;
   int downloads = 0;
+
+  @override
+  Future<PublishedPluginOrigins> fetchPublishedOrigins() async {
+    if (publishedError != null) throw publishedError!;
+    return published;
+  }
 
   @override
   Future<PluginRegistryRelease> fetchRelease(
@@ -62,12 +76,20 @@ class _FakeTrusted extends TrustedPluginOrigins {
   _FakeTrusted([Set<String> initial = const {}]) : origins = {...initial};
 
   final Set<String> origins;
+  PublishedPluginOrigins published = const PublishedPluginOrigins();
 
   @override
   Future<Set<String>> load() async => {...origins};
 
   @override
   Future<void> trust(String origin) async => origins.add(origin);
+
+  @override
+  Future<PublishedPluginOrigins> loadPublished() async => published;
+
+  @override
+  Future<void> savePublished(PublishedPluginOrigins lists) async =>
+      published = lists;
 }
 
 void main() {
@@ -98,6 +120,7 @@ void main() {
     Set<String> trusted = const {'https://forum.example'},
     _FakeTrusted? store,
     PluginRegistryLedger? ledger,
+    String currentPlatform = 'windows',
   }) {
     return PluginInstallController(
       intent: intent,
@@ -112,6 +135,7 @@ void main() {
           ledger ?? PluginRegistryLedger(supportDirectory: () async => support),
       onRegistryInstalled: () => ledgerCallbacks++,
       downloadRoot: () async => temp,
+      currentPlatform: currentPlatform,
     );
   }
 
@@ -123,15 +147,106 @@ void main() {
 
       expect(controller.state.phase, PluginInstallPhase.ready);
       expect(controller.state.release?.name, 'Hello');
-      expect(controller.state.sourceTrusted, isTrue);
+      expect(controller.state.sourceTrust, PluginSourceTrust.approved);
     });
 
-    test('flags a site the user has not installed from before', () async {
+    test('flags a site nobody has vouched for', () async {
       final controller = build(_FakeClient(_release()), trusted: {});
 
       await controller.load();
 
-      expect(controller.state.sourceTrusted, isFalse);
+      expect(controller.state.sourceTrust, PluginSourceTrust.unknown);
+      expect(controller.state.needsSourceApproval, isTrue);
+    });
+
+    test('trusts the official registry without asking', () async {
+      final controller = build(
+        _FakeClient(_release()),
+        intent: const RegistryInstallIntent(
+          pluginId: 'com.example.hello',
+          version: '1.2.0',
+          origin: officialRegistryOrigin,
+        ),
+        trusted: {},
+      );
+
+      await controller.load();
+
+      expect(controller.state.sourceTrust, PluginSourceTrust.official);
+      expect(controller.canInstall, isTrue);
+    });
+
+    test('trusts a site the official registry lists, and stores the list', () {
+      final store = _FakeTrusted();
+      final controller = build(
+        _FakeClient(
+          _release(),
+          published: const PublishedPluginOrigins(
+            trusted: {'https://forum.example'},
+          ),
+        ),
+        store: store,
+      );
+
+      return controller.load().then((_) {
+        expect(controller.state.sourceTrust, PluginSourceTrust.recognized);
+        expect(store.published.trusted, {'https://forum.example'});
+      });
+    });
+
+    test(
+      'keeps the stored lists while the official registry is offline',
+      () async {
+        final store = _FakeTrusted()
+          ..published = const PublishedPluginOrigins(
+            trusted: {'https://forum.example'},
+          );
+        final controller = build(
+          _FakeClient(
+            _release(),
+            publishedError: const PluginRegistryException(
+              PluginRegistryErrorCode.unreachable,
+              'offline',
+            ),
+          ),
+          store: store,
+        );
+
+        await controller.load();
+
+        expect(controller.state.phase, PluginInstallPhase.ready);
+        expect(controller.state.sourceTrust, PluginSourceTrust.recognized);
+      },
+    );
+
+    test('a blocked site cannot be installed from, even if approved', () async {
+      final store = _FakeTrusted({'https://forum.example'});
+      final client = _FakeClient(
+        _release(),
+        published: const PublishedPluginOrigins(
+          blocked: {'https://forum.example'},
+        ),
+      );
+      final controller = build(client, store: store);
+
+      await controller.load();
+      await controller.install(trustSource: true);
+
+      expect(controller.state.sourceTrust, PluginSourceTrust.blocked);
+      expect(controller.canInstall, isFalse);
+      expect(client.downloads, 0);
+    });
+
+    test('a release for other systems cannot be installed', () async {
+      final client = _FakeClient(_release());
+      final controller = build(client, currentPlatform: 'macos');
+
+      await controller.load();
+      await controller.install();
+
+      expect(controller.platformSupported, isFalse);
+      expect(controller.canInstall, isFalse);
+      expect(client.downloads, 0);
     });
 
     test('fails with the registry error', () async {

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/sdk/activation_manager.dart';
 import 'package:pyrite_ide/core/sdk/context_key_service.dart';
 import 'package:pyrite_ide/core/sdk/contribution_registry.dart';
@@ -527,11 +528,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('minimal-legacy-plugin'), findsOneWidget);
-    expect(find.text('1.0.0'), findsOneWidget);
-    expect(find.text('PyriteIDE'), findsOneWidget);
-    // Declared permissions are grouped by resource with sorted actions.
-    expect(find.text('navigate, view'), findsOneWidget);
-    expect(find.text('read'), findsOneWidget);
+    expect(find.text('1.0.0'), findsWidgets);
+    expect(find.text('PyriteIDE'), findsWidgets);
+    // Declared permissions read as phrases, not resource.action ids.
+    expect(
+      find.text(I18nKey.pluginPermissionUiNavigate.fallback),
+      findsOneWidget,
+    );
+    expect(find.text(I18nKey.pluginPermissionUiView.fallback), findsOneWidget);
+    expect(
+      find.text(I18nKey.pluginPermissionSettingsRead.fallback),
+      findsOneWidget,
+    );
     // Contributions come from the registry, keyed by plugin.
     expect(find.text('Home (minimal-legacy-plugin.home)'), findsOneWidget);
     expect(

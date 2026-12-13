@@ -27,6 +27,7 @@ import 'package:pyrite_ide/features/plugin_view/plugin_icons.dart';
 import 'package:pyrite_ide/features/plugin_view/plugin_view_surface.dart';
 import 'package:pyrite_ide/pages/plugins/advisory_badge.dart';
 import 'package:pyrite_ide/pages/plugins/detail.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_meta_line.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
 
 import '../../shared/md3_widgets.dart';
@@ -99,12 +100,28 @@ class Plugins extends ConsumerWidget {
                       PluginAdvisoryBadge(pluginId: plugin.id),
                     ],
                   ),
-                  subtitle: Text(
-                    [
-                      if (plugin.author.isNotEmpty) plugin.author,
-                      typeText,
-                      statusText,
-                    ].join(' | '),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: PluginMetaLine(
+                      items: [
+                        if (plugin.author.isNotEmpty)
+                          PluginMetaItem(
+                            icon: Icons.person_outline,
+                            text: plugin.author,
+                          ),
+                        PluginMetaItem(
+                          icon: pluginTypeIcon(plugin.type),
+                          text: typeText,
+                        ),
+                        PluginMetaItem(
+                          icon: pluginStatusIcon(
+                            plugin.status,
+                            running: isRunning,
+                          ),
+                          text: statusText,
+                        ),
+                      ],
+                    ),
                   ),
                   onTap: () => context.push(
                     Uri(

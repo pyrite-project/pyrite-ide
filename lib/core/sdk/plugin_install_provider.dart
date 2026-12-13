@@ -21,7 +21,7 @@ class PluginInstallState {
     this.phase = PluginInstallPhase.loading,
     this.step,
     this.release,
-    this.sourceTrusted = true,
+    this.sourceTrust,
     this.updated = false,
     this.error,
   });
@@ -32,9 +32,15 @@ class PluginInstallState {
   /// What the registry says about the release; null for a local file.
   final PluginRegistryRelease? release;
 
-  /// Whether the user has installed from this registry site before. Local
-  /// files have no site, so they count as trusted.
-  final bool sourceTrusted;
+  /// How far the registry site is trusted; null for a local file, which has
+  /// no site and so needs no decision about one.
+  final PluginSourceTrust? sourceTrust;
+
+  /// Whether installing needs the user's explicit approval of the site first.
+  bool get needsSourceApproval => sourceTrust == PluginSourceTrust.unknown;
+
+  /// Whether the site is blocked, which no approval can override.
+  bool get sourceBlocked => sourceTrust == PluginSourceTrust.blocked;
 
   /// Whether the install replaced an already installed plugin.
   final bool updated;
@@ -44,14 +50,14 @@ class PluginInstallState {
     PluginInstallPhase? phase,
     PluginInstallStep? step,
     PluginRegistryRelease? release,
-    bool? sourceTrusted,
+    PluginSourceTrust? sourceTrust,
     bool? updated,
     Object? error,
   }) => PluginInstallState(
     phase: phase ?? this.phase,
     step: step,
     release: release ?? this.release,
-    sourceTrusted: sourceTrusted ?? this.sourceTrusted,
+    sourceTrust: sourceTrust ?? this.sourceTrust,
     updated: updated ?? this.updated,
     error: error,
   );
@@ -64,8 +70,8 @@ typedef PluginPackageInstaller = Future<bool> Function(String packagePath);
 ///
 /// The decision rules live here rather than in the widget so they hold for any
 /// caller: an unreachable-or-withdrawn release never installs, a high severity
-/// advisory needs explicit acknowledgement, and a site the user has not used
-/// before needs explicit trust.
+/// advisory needs explicit acknowledgement, a site blocked by the official
+/// registry is refused, and a site nobody vouched for needs explicit trust.
 class PluginInstallController extends StateNotifier<PluginInstallState> {
   PluginInstallController({
     required this.intent,
@@ -75,7 +81,9 @@ class PluginInstallController extends StateNotifier<PluginInstallState> {
     required this.ledger,
     this.onRegistryInstalled,
     Future<Directory> Function()? downloadRoot,
+    String? currentPlatform,
   }) : _downloadRoot = downloadRoot ?? _defaultDownloadRoot,
+       currentPlatform = currentPlatform ?? Platform.operatingSystem,
        super(const PluginInstallState());
 
   final PluginInstallIntent intent;
@@ -87,6 +95,9 @@ class PluginInstallController extends StateNotifier<PluginInstallState> {
   /// Called after a registry install has been recorded in the ledger.
   final VoidCallback? onRegistryInstalled;
   final Future<Directory> Function() _downloadRoot;
+
+  /// The manifest platform name of the system the IDE runs on.
+  final String currentPlatform;
 
   static Future<Directory> _defaultDownloadRoot() async => Directory(
     path.join((await getTemporaryDirectory()).path, 'pyrite_plugin_downloads'),
@@ -100,13 +111,15 @@ class PluginInstallController extends StateNotifier<PluginInstallState> {
     }
     state = const PluginInstallState();
     try {
-      final trusted = await trustedOrigins.load();
+      final listsRefreshed = _refreshPublishedOrigins();
       final release = await client.fetchRelease(target);
+      await listsRefreshed;
+      final trust = await trustedOrigins.trustOf(target.origin);
       if (!mounted) return;
       state = PluginInstallState(
         phase: PluginInstallPhase.ready,
         release: release,
-        sourceTrusted: trusted.contains(target.origin),
+        sourceTrust: trust,
       );
     } on Object catch (error) {
       if (mounted) {
@@ -118,11 +131,29 @@ class PluginInstallController extends StateNotifier<PluginInstallState> {
     }
   }
 
+  /// Brings the stored trusted and blocked lists up to date. When the
+  /// official registry cannot be reached the stored copy stays in force.
+  Future<void> _refreshPublishedOrigins() async {
+    try {
+      await trustedOrigins.savePublished(await client.fetchPublishedOrigins());
+    } on Object catch (error) {
+      debugPrint('PluginInstallController: keeping stored site lists: $error');
+    }
+  }
+
   Future<void> retry() => load();
+
+  /// Whether the release runs here. One that names no platforms runs anywhere.
+  bool get platformSupported {
+    final platforms = state.release?.platforms ?? const [];
+    return platforms.isEmpty || platforms.contains(currentPlatform);
+  }
 
   bool get canInstall {
     final release = state.release;
     return state.phase == PluginInstallPhase.ready &&
+        !state.sourceBlocked &&
+        platformSupported &&
         (release == null || release.installable);
   }
 
@@ -137,17 +168,21 @@ class PluginInstallController extends StateNotifier<PluginInstallState> {
         !acknowledged) {
       return;
     }
-    if (!state.sourceTrusted && !trustSource) return;
+    if (state.needsSourceApproval && !trustSource) return;
 
     final target = intent;
     Directory? workDirectory;
     try {
       if (target is RegistryInstallIntent && release != null) {
-        if (!state.sourceTrusted) await trustedOrigins.trust(target.origin);
+        if (state.needsSourceApproval) {
+          await trustedOrigins.trust(target.origin);
+        }
         state = state.copyWith(
           phase: PluginInstallPhase.installing,
           step: PluginInstallStep.downloading,
-          sourceTrusted: true,
+          sourceTrust: state.needsSourceApproval
+              ? PluginSourceTrust.approved
+              : null,
         );
         workDirectory = Directory(
           path.join(

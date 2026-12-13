@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as path;
 import 'package:pyrite_ide/core/sdk/plugin_install_link.dart';
 import 'package:pyrite_ide/core/sdk/plugin_package_paths.dart';
+import 'package:pyrite_ide/core/sdk/trusted_plugin_origins.dart';
 
 const _requestTimeout = Duration(seconds: 20);
 const _maxMetadataBytes = 1024 * 1024;
@@ -267,6 +268,33 @@ class PluginRegistryClient {
       for (final entry in entries.whereType<Map<String, dynamic>>())
         PluginAdvisory.fromJson(entry),
     ];
+  }
+
+  /// The sites the official registry vouches for and the ones it blocks.
+  ///
+  /// Entries that are not acceptable registry origins over HTTPS are dropped,
+  /// so a malformed entry can neither widen nor break the lists.
+  Future<PublishedPluginOrigins> fetchPublishedOrigins() async {
+    final json = await _getJson(
+      Uri.parse('$officialRegistryOrigin/pyrite/registry/trusted-origins.json'),
+    );
+    Set<String> origins(Object? value) {
+      if (value is! List) {
+        throw const PluginRegistryException(
+          PluginRegistryErrorCode.badResponse,
+          'The registry returned an unexpected document',
+        );
+      }
+      return {
+        for (final entry in value.whereType<String>())
+          ?normalizeRegistryOrigin(entry),
+      }.where((origin) => origin.startsWith('https://')).toSet();
+    }
+
+    return PublishedPluginOrigins(
+      trusted: origins(json['trusted']),
+      blocked: origins(json['blocked']),
+    );
   }
 
   Future<Map<String, dynamic>> _getJson(Uri uri) async {

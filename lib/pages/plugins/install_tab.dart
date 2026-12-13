@@ -5,8 +5,11 @@ import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_install_link.dart';
 import 'package:pyrite_ide/core/sdk/plugin_install_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_registry_client.dart';
+import 'package:pyrite_ide/core/sdk/trusted_plugin_origins.dart';
 import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
 import 'package:pyrite_ide/pages/plugins/moderation_banner.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_capability_labels.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_meta_line.dart';
 
 /// The confirmation page for installing one plugin, shown as an editor tab.
 ///
@@ -38,7 +41,7 @@ class _PluginInstallTabState extends ConsumerState<PluginInstallTab> {
 
     String t(I18nKey key) => translateForWidget(ref, key);
 
-    final needsTrust = !state.sourceTrusted;
+    final needsTrust = state.needsSourceApproval;
     final needsAcknowledgement =
         release?.moderation.requiresAcknowledgement ?? false;
     final busy = state.phase == PluginInstallPhase.installing;
@@ -63,25 +66,21 @@ class _PluginInstallTabState extends ConsumerState<PluginInstallTab> {
                   const SizedBox(height: 16),
                   _SourceRow(
                     intent: _intent,
+                    trust: state.sourceTrust,
                     label: t(I18nKey.pluginInstallSource),
                   ),
-                  if (release != null && release.permissions.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    _Chips(
-                      label: t(I18nKey.pluginsDetailPermissions),
-                      values: release.permissions,
-                    ),
-                  ],
-                  if (release != null && release.platforms.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    _Chips(
-                      label: t(I18nKey.pluginsDetailPlatforms),
-                      values: release.platforms,
-                    ),
-                  ],
                   if (release != null && release.moderation.isFlagged) ...[
                     const SizedBox(height: 16),
                     PluginModerationBanner(moderation: release.moderation),
+                  ],
+                  if (release != null && release.permissions.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      t(I18nKey.pluginsDetailPermissions),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 4),
+                    PluginPermissionList(permissions: release.permissions),
                   ],
                   if (needsTrust && state.phase == PluginInstallPhase.ready)
                     CheckboxListTile(
@@ -118,9 +117,19 @@ class _PluginInstallTabState extends ConsumerState<PluginInstallTab> {
                     onClose: () => ref
                         .read(tabbedViewControllerProvider.notifier)
                         .closeTabById(_intent.tabId),
-                    blockedText: release != null && !release.installable
-                        ? t(I18nKey.pluginInstallBlocked)
-                        : null,
+                    blockedText: switch (release) {
+                      _ when state.sourceBlocked => t(
+                        I18nKey.pluginInstallSourceBlocked,
+                      ),
+                      null => null,
+                      _ when !controller.platformSupported => t(
+                        I18nKey.pluginInstallPlatformUnsupported,
+                      ),
+                      PluginRegistryRelease(installable: false) => t(
+                        I18nKey.pluginInstallBlocked,
+                      ),
+                      _ => null,
+                    },
                     style: theme.textTheme.bodyMedium,
                   ),
                 ],
@@ -151,12 +160,11 @@ class _Header extends ConsumerWidget {
     final version =
         release?.version ??
         (target is RegistryInstallIntent ? target.version : null);
-    final byline = [
-      if (target is RegistryInstallIntent) target.pluginId,
-      if (release?.author != null) release!.author!,
-    ].join(' · ');
+    final author = release?.author;
+    final platforms = release?.platforms ?? const <String>[];
 
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
           width: 48,
@@ -175,18 +183,36 @@ class _Header extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                version == null ? name : '$name  v$version',
-                style: theme.textTheme.titleLarge,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    name,
+                    style: theme.textTheme.titleLarge,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (version != null) _VersionTag(version: version),
+                ],
               ),
-              if (byline.isNotEmpty)
-                Text(
-                  byline,
-                  style: theme.textTheme.bodySmall,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              const SizedBox(height: 4),
+              PluginMetaLine(
+                items: [
+                  if (target is RegistryInstallIntent)
+                    PluginMetaItem(
+                      icon: Icons.tag,
+                      text: target.pluginId,
+                      monospace: true,
+                    ),
+                  if (author != null && author.isNotEmpty)
+                    PluginMetaItem(icon: Icons.person_outline, text: author),
+                ],
+              ),
+              if (platforms.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                PluginPlatformList(platforms: platforms),
+              ],
             ],
           ),
         ),
@@ -195,58 +221,114 @@ class _Header extends ConsumerWidget {
   }
 }
 
+class _VersionTag extends StatelessWidget {
+  const _VersionTag({required this.version});
+
+  final String version;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        'v$version',
+        style: theme.textTheme.labelMedium?.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
 class _SourceRow extends ConsumerWidget {
-  const _SourceRow({required this.intent, required this.label});
+  const _SourceRow({
+    required this.intent,
+    required this.trust,
+    required this.label,
+  });
 
   final PluginInstallIntent intent;
+  final PluginSourceTrust? trust;
   final String label;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
     final target = intent;
     final value = switch (target) {
       RegistryInstallIntent() => target.origin,
       LocalInstallIntent() => target.packagePath,
     };
+    final level = trust;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Text('$label  ', style: Theme.of(context).textTheme.bodySmall),
+        Text(label, style: theme.textTheme.bodySmall),
+        const SizedBox(width: 8),
         Expanded(
-          child: SelectableText(
-            value,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
+          child: SelectableText(value, style: theme.textTheme.bodySmall),
         ),
+        if (level != null) ...[
+          const SizedBox(width: 8),
+          _TrustBadge(trust: level),
+        ],
       ],
     );
   }
 }
 
-class _Chips extends StatelessWidget {
-  const _Chips({required this.label, required this.values});
+/// The site's standing as a mark and a word; the shield is kept for the
+/// official registry alone.
+class _TrustBadge extends ConsumerWidget {
+  const _TrustBadge({required this.trust});
 
-  final String label;
-  final List<String> values;
+  final PluginSourceTrust trust;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final (icon, color, key) = switch (trust) {
+      PluginSourceTrust.official => (
+        Icons.verified_user,
+        scheme.primary,
+        I18nKey.pluginInstallTrustOfficial,
+      ),
+      PluginSourceTrust.recognized => (
+        Icons.check_circle_outline,
+        scheme.primary,
+        I18nKey.pluginInstallTrustRecognized,
+      ),
+      PluginSourceTrust.approved => (
+        Icons.check_circle_outline,
+        scheme.onSurfaceVariant,
+        I18nKey.pluginInstallTrustApproved,
+      ),
+      PluginSourceTrust.unknown => (
+        Icons.help_outline,
+        scheme.tertiary,
+        I18nKey.pluginInstallTrustUnknown,
+      ),
+      PluginSourceTrust.blocked => (
+        Icons.block,
+        scheme.error,
+        I18nKey.pluginInstallTrustBlocked,
+      ),
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: theme.textTheme.bodySmall),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final value in values)
-              Chip(
-                label: Text(value, style: theme.textTheme.bodySmall),
-                visualDensity: VisualDensity.compact,
-              ),
-          ],
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 4),
+        Text(
+          translateForWidget(ref, key),
+          style: Theme.of(
+            context,
+          ).textTheme.labelMedium?.copyWith(color: color),
         ),
       ],
     );

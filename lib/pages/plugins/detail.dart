@@ -18,6 +18,8 @@ import 'package:pyrite_ide/core/sdk/plugin_run_manager_provider.dart';
 import 'package:pyrite_ide/core/sdk/types.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/pages/plugins/moderation_banner.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_capability_labels.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_meta_line.dart';
 import 'package:pyrite_ide/shared/dialog_form_fields.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -312,11 +314,18 @@ class _PluginHeader extends ConsumerWidget {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    Text(
-                      _publisherLine,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                    PluginMetaLine(
+                      items: [
+                        if (plugin.author.isNotEmpty)
+                          PluginMetaItem(
+                            icon: Icons.person_outline,
+                            text: plugin.author,
+                          ),
+                        PluginMetaItem(
+                          icon: Icons.sell_outlined,
+                          text: plugin.version,
+                        ),
+                      ],
                     ),
                     if (plugin.description.isNotEmpty) ...[
                       const SizedBox(height: 10),
@@ -339,15 +348,6 @@ class _PluginHeader extends ConsumerWidget {
         ],
       ),
     );
-  }
-
-  /// "author version": the publisher line an extension page leads with.
-  String get _publisherLine {
-    final parts = <String>[
-      if (plugin.author.isNotEmpty) plugin.author,
-      plugin.version,
-    ];
-    return parts.join(' | ');
   }
 
   Widget _statusBadge(BuildContext context, WidgetRef ref) {
@@ -509,7 +509,6 @@ class _PermissionsSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
     final declared = plugin.declaredPermissions;
     return SettingsSection(
       title: I18nKey.pluginsDetailPermissions,
@@ -518,15 +517,11 @@ class _PermissionsSection extends ConsumerWidget {
         _Surface(
           child: declared.isEmpty
               ? UseText(I18nKey.pluginsDetailPermissionsNone)
-              : Column(
-                  children: [
-                    for (final resource in declared.keys.toList()..sort())
-                      _InfoRow(
-                        label: Text(resource, style: _monoOf(theme)),
-                        value: (declared[resource]!.toList()..sort()).join(
-                          ', ',
-                        ),
-                      ),
+              : PluginPermissionList(
+                  permissions: [
+                    for (final MapEntry(key: resource, value: actions)
+                        in declared.entries)
+                      for (final action in actions) '$resource.$action',
                   ],
                 ),
         ),
