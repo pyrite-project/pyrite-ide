@@ -28,7 +28,7 @@ final StateProvider<String> editorTextFontProvider = StateProvider<String>(
 final ByteData _null = ByteData(0);
 
 Future<ByteData> loadFontData() async {
-  File? file = await local.sysGetFile();
+  final File? file = await local.sysGetFile();
   if (file != null) {
     final bytes = await file.readAsBytes();
     return ByteData.sublistView(bytes);
@@ -38,8 +38,8 @@ Future<ByteData> loadFontData() async {
 }
 
 void customizationEditorTextFont() async {
-  Future<ByteData> data = loadFontData();
-  ByteData data0 = await data;
+  final Future<ByteData> data = loadFontData();
+  final ByteData data0 = await data;
 
   if (data0 != _null) {
     final FontLoader font = FontLoader("custom");
@@ -50,8 +50,8 @@ void customizationEditorTextFont() async {
 }
 
 void customizationTerminalTextFont() async {
-  Future<ByteData> data = loadFontData();
-  ByteData data0 = await data;
+  final Future<ByteData> data = loadFontData();
+  final ByteData data0 = await data;
 
   if (data0 != _null) {
     final FontLoader font = FontLoader("custom");
@@ -88,13 +88,29 @@ StateProvider<String> lspWebSocketPath = StateProvider<String>(
 );
 StateProvider<String> lspStdioExecutable = StateProvider<String>((ref) => "");
 StateProvider<String> lspStdioArgs = StateProvider<String>((ref) => "");
+
+/// Plugin-provided language server the IDE should run, or null for the
+/// manual setup.
+///
+/// The value is a server id contributed over the data API (unique across
+/// plugins); the owning plugin turns it into a launch command and keeps the
+/// server's configuration profile.
+StateProvider<String?> lspPluginServerId = StateProvider<String?>(
+  (ref) => null,
+);
+
+/// Snapshot of the manual launch settings, taken when the user hands the slot
+/// to a plugin-provided server and restored when they take it back.
+///
+/// The IDE owns this so plugins never have to remember and restore the user's
+/// own configuration: a plugin that starts only writes the launch it needs.
+final lspManualLaunch = StateProvider<String?>((ref) => null);
+
 StateProvider<String> lspVirtualEnvironment = StateProvider<String>(
   (ref) => "",
 );
-StateProvider<BasedPyrightTypeCheckingMode> lspBasedPyrightTypeCheckingMode =
-    StateProvider<BasedPyrightTypeCheckingMode>(
-      (ref) => BasedPyrightTypeCheckingMode.standard,
-    );
+StateProvider<LspTypeCheckingMode> lspTypeCheckingMode =
+    StateProvider<LspTypeCheckingMode>((ref) => LspTypeCheckingMode.standard);
 StateProvider<bool> disableWarning = StateProvider<bool>((ref) => false);
 StateProvider<bool> disableError = StateProvider<bool>((ref) => false);
 StateProvider<bool> lspSemanticHighlighting = StateProvider<bool>(
@@ -187,9 +203,7 @@ StateProvider<List<int>> terminalCustomPalette = StateProvider<List<int>>(
   (ref) => kDefaultTerminalCustomPalette,
 );
 
-StateProvider<bool> useMaterialContextMenu = StateProvider<bool>(
-  (ref) => false,
-);
+StateProvider<bool> useMaterialContextMenu = StateProvider<bool>((ref) => true);
 
 const Map<String, String> uploadConfirmStyles = {
   "toolbar": "toolbar",

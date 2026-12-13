@@ -1,15 +1,18 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+
 import 'package:ffi/ffi.dart';
+import 'package:flserial/flserial.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flserial/flserial.dart';
 import 'package:pyrite_ide/core/models/board_manager.dart';
+import 'package:pyrite_ide/core/services/file/board_tree.dart';
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
 import 'package:pyrite_ide/core/services/serial/base_usb_serial.dart';
 import 'package:pyrite_ide/core/services/serial/device_status_provider.dart';
-import 'package:pyrite_ide/core/services/file/board_tree.dart';
 import 'package:pyrite_ide/core/services/serial/hardware_reset_provider.dart';
+import 'package:pyrite_ide/core/services/serial/port_catalog/serial_port_catalog.dart';
 import 'package:pyrite_ide/core/services/serial/serial_session_registry.dart';
 
 final DynamicLibrary? _kernel32 = Platform.isWindows
@@ -36,8 +39,30 @@ final _closeHandle = _kernel32
 final _getLastError = _kernel32
     ?.lookupFunction<Uint32 Function(), int Function()>('GetLastError');
 
+/// Creates the native transport for each open attempt. Tests override it to
+/// stand in for the OS serial port.
+final serialPortFactoryProvider = Provider<FlSerial Function()>(
+  (ref) => FlSerial.new,
+);
+
+/// Thrown by [SerialNotifier.connectPort] when the OS refuses to open [path].
+class SerialOpenException implements Exception {
+  const SerialOpenException(this.path, this.cause);
+
+  final String path;
+
+  /// Why the port could not be opened, or `null` when the platform gave no
+  /// reason.
+  final SerialOpenError? cause;
+
+  @override
+  String toString() =>
+      'Cannot open serial port $path: ${cause ?? 'no reason reported'}';
+}
+
 class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
   FlSerial? _serial;
+  final SerialPortCatalog _catalog = SerialPortCatalog();
   StreamSubscription<SerialEvent>? _eventSub;
   bool _runConnectInitialization = true;
 
@@ -81,7 +106,7 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
   @override
   Future<void> performUpdate() async {
     try {
-      final ports = await FlSerial.availablePorts();
+      final ports = await _catalog.scan();
       final isOpen = _serial != null;
       final portName = state.selectedPortName;
 
@@ -98,10 +123,17 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
       }
 
       state = state.copyWith(
-        portInfos: ports,
+        ports: ports,
         isConnected: isOpen && portName != null,
       );
-    } catch (_) {
+    } catch (error) {
+      // Runs on a timer, so this stays at debug: a port scan that keeps
+      // failing would otherwise write a warning every tick.
+      AppLog.d(
+        'serial',
+        'port scan failed during update; keeping the previous list',
+        error: error,
+      );
       if (_serial == null && state.isConnected) {
         state = state.copyWith(isConnected: false);
       }
@@ -124,7 +156,14 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
 
       _closeHandle!(handle);
       return Future.value(true);
-    } catch (_) {
+    } catch (error) {
+      // Answering "still present" keeps the connection: a probe that cannot
+      // run is not evidence the port vanished.
+      AppLog.d(
+        'serial',
+        'existence probe failed for $portName, assuming present',
+        error: error,
+      );
       return Future.value(true);
     }
   }
@@ -132,13 +171,22 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
   @override
   Future<void> refresh() async {
     try {
-      final ports = await FlSerial.availablePorts();
-      state = state.copyWith(portInfos: ports);
-    } catch (_) {}
+      final ports = await _catalog.scan(refreshMetadata: true);
+      state = state.copyWith(ports: ports);
+    } catch (error) {
+      // The visible symptom is an empty or stale port list; without this line
+      // it looks like the machine has no serial ports at all.
+      AppLog.w(
+        'serial',
+        'refreshing the serial port list failed',
+        error: error,
+      );
+    }
   }
 
   @override
   Future<void> connectPort(String path) async {
+    final cycle = Stopwatch()..start();
     // Connecting a second port must not drop the first board: a session is
     // opened alongside the existing ones and only becomes the one the IDE
     // talks to. Re-connecting an already open port just switches to it.
@@ -153,26 +201,48 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
     ref.read(deviceStatusProvider.notifier).clear();
 
     bindReplOnOutputCallback();
-    final serial = FlSerial();
-    _eventSub = serial.events.listen(_onEvent);
+    final serial = ref.read(serialPortFactoryProvider)();
+    // flserial events carry no port identity. The subscription this closure is
+    // bound to supplies it, so two open boards cannot feed each other's data
+    // into the REPL or a running transaction.
+    final subscription = serial.events.listen((event) => _onEvent(path, event));
+    _eventSub = subscription;
     final config = _serialConfig();
     final ok = await serial.open(path, config);
     if (ok) {
       final session = sessions.create(
         portPath: path,
         serial: serial,
-        events: _eventSub!,
+        events: subscription,
         baudRate: state.baudRate,
       );
       _serial = serial;
       sessions.adopt(session);
       state = state.copyWith(selectedPortName: path, isConnected: true);
+      // A connection is the first thing a bug report needs: which port, at
+      // which rate, how long the open took, and how many sessions are open.
+      AppLog.i(
+        'serial',
+        'connected $path at ${state.baudRate} baud in '
+            '${cycle.elapsedMilliseconds}ms sessions=${sessions.sessions.length}',
+      );
       sendCommand('\x03', chunked: false);
       if (_runConnectInitialization) ensureFilesystemMountedIfEnabled();
     } else {
-      await _eventSub?.cancel();
-      _eventSub = null;
+      final error = serial.lastOpenError;
+      await subscription.cancel();
+      if (identical(_eventSub, subscription)) {
+        _eventSub = sessions.activeSession?.events;
+      }
       await serial.dispose();
+      // The exception carries this too, but only to the one caller that
+      // happens to catch it; the log keeps the reason for the next reader.
+      AppLog.w(
+        'serial',
+        'open $path failed after ${cycle.elapsedMilliseconds}ms: '
+            '${error ?? 'no reason reported'}',
+      );
+      throw SerialOpenException(path, error);
     }
   }
 
@@ -184,40 +254,79 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
     flowControl: 0,
   );
 
-  void _onEvent(SerialEvent event) {
+  /// Routes one event from [portPath]'s subscription.
+  ///
+  /// `SerialEvent` has no port identity, so the port is captured where the
+  /// subscription is created. Only the active session's transport may move
+  /// this notifier's state or feed the REPL; an inactive board keeps its
+  /// handle but its bytes are discarded.
+  void _onEvent(String portPath, SerialEvent event) {
+    final session = sessions.sessionForPort(portPath);
+    final isActive = sessions.activeSession?.portPath == portPath;
     switch (event.type) {
       case SerialEventType.connected:
-        state = state.copyWith(isConnected: true);
+        if (isActive) {
+          state = state.copyWith(isConnected: true);
+        }
       case SerialEventType.disconnected:
-        _autoDisconnect();
+        if (session != null) {
+          unawaited(_handleTransportLost(session));
+        }
       case SerialEventType.data:
-        final data = event.data as Uint8List;
-        handleData(data);
+        if (isActive) {
+          handleData(event.data as Uint8List);
+        }
       case SerialEventType.lineStatusChanged:
         break;
       case SerialEventType.error:
-        debugPrint('[serial] transport error: ${event.data}');
-        _autoDisconnect();
+        AppLog.e('serial', 'transport error on $portPath', error: event.data);
+        if (session != null) {
+          unawaited(_handleTransportLost(session));
+        }
+    }
+  }
+
+  /// Drops the one session whose transport went away.
+  ///
+  /// A board that is merely open in the background must not take the active
+  /// board down with it: only [session] is closed. When it was the active
+  /// session, the registry promotes the oldest remaining one, and automatic
+  /// reconnection targets the port that was actually lost.
+  Future<void> _handleTransportLost(SerialSession session) async {
+    final wasActive = session.isActive;
+    AppLog.w(
+      'serial',
+      'transport lost on ${session.portPath}; dropping its session',
+    );
+    if (wasActive) resetReplOutputDecoder();
+    await sessions.close(session.id);
+    if (!wasActive) return;
+    _catalog.scan().then((ports) {
+      if (!state.isConnected) {
+        state = state.copyWith(ports: ports);
+      }
+    });
+    if (state.autoReconnect) {
+      scheduleReconnect(session.portPath);
     }
   }
 
   void _autoDisconnect() {
+    final active = sessions.activeSession;
+    if (active != null) {
+      unawaited(_handleTransportLost(active));
+      return;
+    }
+    AppLog.w('serial', 'transport lost; dropping the active session');
     resetReplOutputDecoder();
     final portName = state.selectedPortName;
-    final active = sessions.activeSession;
-    // The handle is already gone: drop the session rather than disposing it
-    // again, and only then fall back to whatever session remains.
-    if (active != null) {
-      unawaited(closeSessionFor(active.portPath, notify: true));
-    } else {
-      _eventSub?.cancel();
-      _eventSub = null;
-      _serial = null;
-      state = state.copyWith(clearSelectedPort: true, isConnected: false);
-    }
-    FlSerial.availablePorts().then((ports) {
+    _eventSub?.cancel();
+    _eventSub = null;
+    _serial = null;
+    state = state.copyWith(clearSelectedPort: true, isConnected: false);
+    _catalog.scan().then((ports) {
       if (!state.isConnected) {
-        state = state.copyWith(portInfos: ports);
+        state = state.copyWith(ports: ports);
       }
     });
     if (state.autoReconnect && portName != null) {
@@ -273,22 +382,30 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
 
   @override
   Future<void> disconnectPort() async {
+    final portName = state.selectedPortName;
+    AppLog.i('serial', 'disconnect requested port=$portName');
     resetReplOutputDecoder();
     cancelReconnect();
     final active = sessions.activeSession;
     if (active != null) {
       await sessions.close(active.id);
     } else {
-      await _eventSub?.cancel();
-      _eventSub = null;
-      if (_serial != null) {
-        await _serial!.close();
-        await _serial!.dispose();
-        _serial = null;
-      }
+      await _clearUnregisteredTransport();
     }
     if (sessions.activeSession == null) {
       state = state.copyWith(clearSelectedPort: true, isConnected: false);
+    }
+  }
+
+  /// Releases the notifier's mirror when no session owns it.
+  Future<void> _clearUnregisteredTransport() async {
+    await _eventSub?.cancel();
+    _eventSub = null;
+    final stale = _serial;
+    _serial = null;
+    if (stale != null) {
+      await stale.close();
+      await stale.dispose();
     }
   }
 
@@ -318,25 +435,27 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
           strategy == HardwareResetStrategy.rtsPulse && !capabilities.rts ||
           strategy == HardwareResetStrategy.esp32 &&
               (!capabilities.dtr || !capabilities.rts)) {
-        debugPrint(
-          '[serial] hardware reset unsupported: strategy=$strategy '
-          'dtr=${capabilities.dtr} rts=${capabilities.rts}',
+        AppLog.w(
+          'serial',
+          'hardware reset unsupported: strategy=$strategy '
+              'dtr=${capabilities.dtr} rts=${capabilities.rts}',
         );
         return false;
       }
 
-      debugPrint(
-        '[serial] hardware reset start: strategy=$strategy '
-        'dtr=${capabilities.dtr} rts=${capabilities.rts}',
+      AppLog.i(
+        'serial',
+        'hardware reset start: strategy=$strategy '
+            'dtr=${capabilities.dtr} rts=${capabilities.rts}',
       );
       await applyHardwareResetSequence(
         strategy,
         setDtr: (active) async {
-          debugPrint('[serial] hardware reset line DTR=$active');
+          AppLog.d('serial', 'reset line DTR=$active');
           await serial.setDTR(active);
         },
         setRts: (active) async {
-          debugPrint('[serial] hardware reset line RTS=$active');
+          AppLog.d('serial', 'reset line RTS=$active');
           await serial.setRTS(active);
         },
       );
@@ -355,59 +474,70 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
         throw StateError('Serial port did not return after hardware reset');
       }
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      debugPrint('[serial] hardware reset pulse complete');
+      AppLog.i('serial', 'hardware reset pulse complete');
       return true;
     } catch (error) {
-      debugPrint('[serial] hardware reset failed: $error');
-      // Disconnect explicitly so subsequent operations fail fast instead of
-      // repeatedly timing out behind a stale connected state.
-      await disconnectPort();
+      AppLog.w('serial', 'hardware reset failed', error: error);
+      // Disconnect the reset board explicitly so subsequent operations fail
+      // fast instead of repeatedly timing out behind a stale connected state.
+      // Closing by port keeps a second open board untouched even when the
+      // failed reset has already promoted it to active.
+      await closeSessionFor(portName);
+      if (sessions.activeSession == null) {
+        await _clearUnregisteredTransport();
+        state = state.copyWith(clearSelectedPort: true, isConnected: false);
+      }
       return false;
     }
   }
 
   Future<bool> _refreshSerialHandleAfterReset(String portName) async {
-    debugPrint('[serial] refreshing serial handle after hardware reset');
-    await _eventSub?.cancel();
-    _eventSub = null;
+    AppLog.d('serial', 'refreshing serial handle after hardware reset');
+    final session = sessions.sessionForPort(portName);
+    if (session == null) return false;
 
-    final previous = _serial;
+    var attempts = 0;
+    // Nothing may address the invalid handle while it is being replaced; the
+    // registry notification re-points the mirror once a transport exists.
     _serial = null;
     state = state.copyWith(isConnected: false);
-    if (previous != null) {
-      await previous.close();
-      await previous.dispose();
-    }
-
-    const attempts = 34;
-    for (var attempt = 1; attempt <= attempts; attempt++) {
-      if (attempt > 1) {
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-      }
-
-      final replacement = FlSerial();
-      final replacementSub = replacement.events.listen(_onEvent);
-      try {
-        if (await replacement.open(portName, _serialConfig())) {
-          _serial = replacement;
-          _eventSub = replacementSub;
-          state = state.copyWith(selectedPortName: portName, isConnected: true);
-          debugPrint(
-            '[serial] serial handle refreshed after $attempt attempt(s)',
-          );
-          return true;
+    // The registry closes the invalid handle and installs the replacement in
+    // one step, so nothing can keep addressing the disposed transport.
+    final reopened = await sessions.replaceTransport(session.id, () async {
+      const maxAttempts = 34;
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        attempts = attempt;
+        if (attempt > 1) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
         }
-      } catch (error) {
-        debugPrint(
-          '[serial] serial handle refresh attempt $attempt failed: $error',
-        );
-      }
-      await replacementSub.cancel();
-      await replacement.dispose();
-    }
 
-    debugPrint('[serial] serial handle refresh timed out');
-    return false;
+        final replacement = ref.read(serialPortFactoryProvider)();
+        final replacementSub = replacement.events.listen(
+          (event) => _onEvent(portName, event),
+        );
+        try {
+          if (await replacement.open(portName, _serialConfig())) {
+            return SerialTransport(serial: replacement, events: replacementSub);
+          }
+        } catch (error) {
+          AppLog.w(
+            'serial',
+            'serial handle refresh attempt $attempt failed',
+            error: error,
+          );
+        }
+        await replacementSub.cancel();
+        await replacement.dispose();
+      }
+      return null;
+    });
+
+    if (!reopened) {
+      AppLog.w('serial', 'serial handle refresh timed out');
+      return false;
+    }
+    AppLog.d('serial', 'serial handle refreshed after $attempts attempt(s)');
+    return true;
   }
 
   /// Reconnect to the current port at a different baud rate.
@@ -421,15 +551,18 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
     final portName = state.selectedPortName;
     if (portName == null) return false;
 
-    debugPrint('[serial] reconnecting at $newBaud baud');
+    AppLog.i('serial', 'reconnecting at $newBaud baud');
 
     // Close this port's session (not every port) before reopening it at the
     // new rate: a baud change only concerns the board being retuned, and the
-    // other boards must stay connected.
+    // other boards must stay connected. The registry notification has already
+    // moved `_serial`/`_eventSub` to the remaining active session, if any.
     await closeSessionFor(portName, notify: false);
-    await _eventSub?.cancel();
-    _eventSub = null;
-    _serial = null;
+    // No board remains open, so the app is disconnected until the reopen
+    // succeeds. Another active session (a second board) keeps its state.
+    if (sessions.activeSession == null) {
+      state = state.copyWith(clearSelectedPort: true, isConnected: false);
+    }
 
     // Update the baud rate in state.
     state = state.copyWith(baudRate: newBaud);
@@ -438,6 +571,9 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
     _runConnectInitialization = initializeDevice;
     try {
       await connectPort(portName);
+    } on SerialOpenException catch (error) {
+      AppLog.w('serial', 'reconnect at $newBaud baud failed', error: error);
+      return false;
     } finally {
       _runConnectInitialization = true;
     }
@@ -446,4 +582,4 @@ class SerialNotifier extends BaseUsbSerialNotifier<SerialProviderState> {
 }
 
 final StateNotifierProvider<SerialNotifier, SerialProviderState>
-serialProvider = StateNotifierProvider((ref) => SerialNotifier(ref));
+serialProvider = StateNotifierProvider(SerialNotifier.new);

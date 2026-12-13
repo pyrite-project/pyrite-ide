@@ -110,6 +110,14 @@ Future<List<TreeNode<FileSystemItem>>> buildFileListItems(
 // Git ignore support
 // ---------------------------------------------------------------------------
 
+/// Whether [filePath] is a git ignore file.
+///
+/// Editing one of these changes which rows of the local pane are hidden, so a
+/// save has to re-read the tree even though the save itself added no file.
+bool isGitIgnoreFilePath(String filePath) {
+  return path.basename(filePath) == '.gitignore';
+}
+
 Future<Set<String>> gitIgnoredPaths(Iterable<String> entityPaths) async {
   final normalizedPaths = entityPaths.map(path.normalize).toList();
   if (normalizedPaths.isEmpty) return const {};
@@ -166,10 +174,10 @@ Future<File?> sysGetFile() async {
 }
 
 Future<File?> sysCreateFile() async {
-  FileSaveLocation? path0 = await getSaveLocation();
+  final FileSaveLocation? path0 = await getSaveLocation();
   File? file;
   if (path0 != null) {
-    String path = path0.path;
+    final String path = path0.path;
     file = File(path);
     await file.create();
   } else {
@@ -188,7 +196,7 @@ Future<String?> sysSaveAs(
   String? encoding,
   bool byteOrderMark = false,
 }) async {
-  FileSaveLocation? path0 = await getSaveLocation();
+  final FileSaveLocation? path0 = await getSaveLocation();
   if (path0 == null) return null;
   final file = File(path0.path);
   await file.create();

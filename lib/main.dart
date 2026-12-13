@@ -1,44 +1,36 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
+
 import 'package:code_forge/code_forge.dart' show RustLib;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:git2dart/git2dart.dart';
-import 'package:pyrite_ide/core/models/pane_edge.dart';
-import 'package:pyrite_ide/app/app.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
+import 'package:git2dart/git2dart.dart';
+import 'package:pyrite_ide/app/app.dart';
+import 'package:pyrite_ide/core/flutter/error_log_dedupe.dart';
+import 'package:pyrite_ide/core/flutter/pyrite_widgets_binding.dart';
+import 'package:pyrite_ide/core/sdk/environment_notifier_provider.dart';
+import 'package:pyrite_ide/core/sdk/environment_provider.dart';
+import 'package:pyrite_ide/core/sdk/plugin_manager_provider.dart';
+import 'package:pyrite_ide/core/sdk/python_runtime_host.dart';
 import 'package:pyrite_ide/core/services/app.dart';
-import 'package:pyrite_ide/core/services/output/ide_output_log.dart';
 import 'package:pyrite_ide/core/services/data_registry.dart';
+import 'package:pyrite_ide/core/services/editor/editor_split.dart';
+import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
+import 'package:pyrite_ide/core/services/file/board_backend.dart';
+import 'package:pyrite_ide/core/services/file/file_provider.dart';
+import 'package:pyrite_ide/core/services/file/local_tree.dart';
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
+import 'package:pyrite_ide/core/services/output/ide_output_log.dart';
+import 'package:pyrite_ide/core/services/periodic_task/periodic_task.dart';
 import 'package:pyrite_ide/core/services/persistence/persistence_manager.dart';
 import 'package:pyrite_ide/core/services/persistence/persistence_models.dart';
 import 'package:pyrite_ide/core/services/persistence/plugin_persistence.dart';
-import 'package:pyrite_ide/core/services/editor/editor_split.dart';
-import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
-import 'package:pyrite_ide/core/services/file/local_tree.dart';
-import 'package:pyrite_ide/core/services/file/file_provider.dart';
-import 'package:pyrite_ide/core/services/function_page.dart';
-import 'package:pyrite_ide/core/services/git/git_debug_log.dart';
-import 'package:pyrite_ide/core/services/serial/repl_mode_provider.dart';
-import 'package:pyrite_ide/core/services/serial/hardware_reset_provider.dart';
-import 'package:pyrite_ide/core/services/file/file_transfer_mode_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_provider.dart';
-import 'package:pyrite_ide/core/services/settings.dart';
-import 'package:pyrite_ide/core/services/window_placement.dart';
-import 'package:pyrite_ide/core/flutter/pyrite_widgets_binding.dart';
-import 'package:pyrite_ide/core/models/settings.dart';
-import 'package:pyrite_ide/core/models/terminal_appearance.dart';
-import 'package:pyrite_ide/core/services/periodic_task/main.dart';
-import 'package:pyrite_ide/core/services/file/board_backend.dart';
-import 'package:pyrite_ide/core/sdk/plugin_manager_provider.dart';
-import 'package:pyrite_ide/core/sdk/python_runtime_host.dart';
-import 'package:pyrite_ide/features/window.dart';
-import 'package:pyrite_ide/core/sdk/environment_notifier_provider.dart';
-import 'package:pyrite_ide/core/sdk/environment_provider.dart';
 import 'package:pyrite_ide/features/function_page/console_tabs.dart';
+import 'package:pyrite_ide/features/window.dart';
 import 'package:video_player_media_kit/video_player_media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:pyrite_ide/app/routes.dart' as app_routes;
@@ -99,6 +91,20 @@ void _appendIdeOutputLater(String text) {
   });
 }
 
+/// Folds the same error when it is reported again and again, frame after frame.
+///
+/// Some framework failures (a semantics assertion, for instance) fire twice per
+/// frame, so writing each stack trace turns the output panel into an unreadable
+/// wall and hides every other message. The first report is kept verbatim and
+/// the rest are tallied into a single line once the flood stops; nothing is
+/// hidden, only repeated less often.
+final ErrorLogDedupe _errorLogDedupe = ErrorLogDedupe(
+  emitSummary: (text) {
+    _appendIdeOutputLater(text);
+    AppLog.w('flutter', text);
+  },
+);
+
 void _installIdeOutputLogger() {
   if (_defaultDebugPrint != null) return;
   _defaultDebugPrint = debugPrint;
@@ -111,22 +117,34 @@ void _installIdeOutputLogger() {
 
   FlutterError.onError = (FlutterErrorDetails details) {
     final message = details.exceptionAsString();
+    // Matched on the message alone: the stack of a repeated framework error is
+    // identical, and the message is what the tally line shows to the reader.
+    if (!_errorLogDedupe.admit(signature: message)) return;
     final stack = details.stack?.toString();
-    GitDebugLog.log(
-      'FlutterError library=${details.library ?? ''} '
-      'context=${details.context?.toString() ?? ''}',
+    // Goes to the log file as well as the output panel: a framework error is
+    // the most common "it broke and I have no idea why" report, and the panel
+    // is gone after a restart.
+    AppLog.e(
+      'flutter',
+      'uncaught FlutterError '
+          'library=${details.library ?? '-'} '
+          'context=${details.context?.toString() ?? '-'}',
       error: details.exception,
-      stackTrace: details.stack,
+      stack: details.stack,
     );
     _appendIdeOutputLater('$message${stack == null ? '' : '\n$stack'}');
     FlutterError.presentError(details);
   };
 
   PlatformDispatcher.instance.onError = (error, stack) {
-    GitDebugLog.log(
-      'PlatformDispatcher.onError',
+    // Frame-after-frame repeats of the same failure are tallied into one line
+    // by the dedupe gate; the first report still reaches the log file.
+    if (!_errorLogDedupe.admit(signature: 'uncaught|$error')) return true;
+    AppLog.e(
+      'uncaught',
+      'unhandled async error type=${error.runtimeType}',
       error: error,
-      stackTrace: stack,
+      stack: stack,
     );
     _appendIdeOutputLater('Unhandled exception: $error\n$stack');
     // Returning true marks the error handled so a single uncaught async
@@ -137,152 +155,14 @@ void _installIdeOutputLogger() {
 }
 
 void _applyData(PersistedData data) {
-  switch (data.themeMode) {
-    case 'light':
-      container.read(themeMode.notifier).state = ThemeMode.light;
-    case 'dark':
-      container.read(themeMode.notifier).state = ThemeMode.dark;
-    default:
-      container.read(themeMode.notifier).state = ThemeMode.system;
-  }
-
-  if (data.themeColorValue != null) {
-    container.read(themeColor.notifier).state = Color(data.themeColorValue!);
-  }
-  container.read(themeStyle.notifier).state = ThemeStyle.fromValue(
-    data.themeStyle,
-  );
-  container.read(editorThemeKey.notifier).state = data.editorThemeKey;
-  container.read(activePluginThemeId.notifier).state = data.activePluginThemeId;
-  container.read(welcomeCompletedProvider.notifier).state =
-      data.welcomeCompleted;
-  container.read(activeLocaleProvider.notifier).state = data.activeLocale;
-  container.read(alwaysOnTopProvider.notifier).state = data.alwaysOnTop;
-  container.read(windowPlacementProvider.notifier).state = data.windowPlacement;
-  container.read(editorTextFontProvider.notifier).state = data.editorTextFont;
-  container.read(editorFontSize.notifier).state = data.editorFontSize;
-  container.read(editorWordWrap.notifier).state = data.editorWordWrap;
-  container.read(editorLineNumber.notifier).state = data.editorLineNumber;
-  container.read(editorCodeFolding.notifier).state = data.editorCodeFolding;
-  container.read(editorGuideLines.notifier).state = data.editorGuideLines;
-  container.read(editorLocalSuggestions.notifier).state =
-      data.editorLocalSuggestions;
-  container.read(editorKeyboardSuggestions.notifier).state =
-      data.editorKeyboardSuggestions;
-  container.read(editorUseSpaceAsTab.notifier).state = data.editorUseSpaceAsTab;
-  container.read(editorTabSize.notifier).state = data.editorTabSize;
-  container.read(editorGutterDivider.notifier).state = data.editorGutterDivider;
-  container.read(editorSmoothCursor.notifier).state = data.editorSmoothCursor;
-  container.read(editorFormatOnSave.notifier).state = data.editorFormatOnSave;
-  container.read(useLsp.notifier).state = data.useLsp;
-  container.read(lspType.notifier).state =
-      LspType.fromJsonName(data.lspType) ?? LspType.webSocket;
-  container.read(lspWebSocketPath.notifier).state = data.lspWebSocketPath;
-  container.read(lspStdioExecutable.notifier).state = data.lspStdioExecutable;
-  container.read(lspStdioArgs.notifier).state = data.lspStdioArgs;
-  container.read(lspVirtualEnvironment.notifier).state =
-      data.lspVirtualEnvironment;
-  container.read(lspBasedPyrightTypeCheckingMode.notifier).state =
-      BasedPyrightTypeCheckingMode.fromJsonName(
-        data.lspBasedPyrightTypeCheckingMode,
-      ) ??
-      BasedPyrightTypeCheckingMode.standard;
-  container.read(disableWarning.notifier).state = data.disableWarning;
-  container.read(disableError.notifier).state = data.disableError;
-  container.read(lspSemanticHighlighting.notifier).state =
-      data.lspSemanticHighlighting;
-  container.read(lspCodeCompletion.notifier).state = data.lspCodeCompletion;
-  container.read(lspHoverInfo.notifier).state = data.lspHoverInfo;
-  container.read(lspCodeAction.notifier).state = data.lspCodeAction;
-  container.read(lspSignatureHelp.notifier).state = data.lspSignatureHelp;
-  container.read(lspDocumentColor.notifier).state = data.lspDocumentColor;
-  container.read(lspDocumentHighlight.notifier).state =
-      data.lspDocumentHighlight;
-  container.read(lspCodeFolding.notifier).state = data.lspCodeFolding;
-  container.read(lspShowInlayHints.notifier).state = data.lspShowInlayHints;
-  container.read(lspGoToDefinition.notifier).state = data.lspGoToDefinition;
-  container.read(lspRename.notifier).state = data.lspRename;
-  container.read(lspAlwaysStart.notifier).state = data.lspAlwaysStart;
-  container.read(desktopSelectedIndex.notifier).state =
-      data.desktopSelectedIndex;
-  container.read(mobileSelectedIndex.notifier).state = data.mobileSelectedIndex;
-  container.read(tabletSelectedIndex.notifier).state = data.tabletSelectedIndex;
-  container.read(functionPageShow.notifier).state = data.functionPageShow;
-  container.read(consolePageShow.notifier).state = data.consolePageShow;
-  container.read(consoleDockSideProvider.notifier).state =
-      PaneEdge.values.asNameMap()[data.consoleDockSide] ?? PaneEdge.bottom;
-  container.read(enableSignalDetection.notifier).state =
-      data.enableSignalDetection;
-  container.read(ensureBoardFilesystemOnConnect.notifier).state =
-      data.ensureBoardFilesystemOnConnect;
-  container.read(deviceRunChdirToScriptDir.notifier).state =
-      data.deviceRunChdirToScriptDir;
-  container.read(serialDefaultBaudRate.notifier).state =
-      data.serialDefaultBaudRate;
-  container.read(serialAutoReconnect.notifier).state = data.serialAutoReconnect;
+  persistenceManager.applyTo(container, data);
   _lastActivePortPath = data.serialActivePortPath;
-  container.read(replModeProvider.notifier).state =
-      ReplMode.values.asNameMap()[data.replMode] ?? ReplMode.rawRepl;
-  container.read(fileTransferModeProvider.notifier).state =
-      FileTransferMode.values.asNameMap()[data.fileTransferMode] ??
-      FileTransferMode.chunked;
-  container.read(hardwareResetStrategyProvider.notifier).state =
-      HardwareResetStrategy.values.asNameMap()[data.hardwareResetStrategy] ??
-      HardwareResetStrategy.disabled;
-  container.read(terminalFontFamily.notifier).state = data.terminalFontFamily;
-  container.read(terminalFontSize.notifier).state = data.terminalFontSize;
-  container.read(terminalLineHeight.notifier).state = data.terminalLineHeight;
-  container.read(terminalLigatures.notifier).state = data.terminalLigatures;
-  container.read(terminalAppearance.notifier).state =
-      TerminalAppearance.values.asNameMap()[data.terminalAppearance] ??
-      TerminalAppearance.dark;
-  container.read(terminalMinimumContrast.notifier).state =
-      data.terminalMinimumContrast;
-  container.read(terminalCustomForeground.notifier).state =
-      data.terminalCustomForeground;
-  container.read(terminalCustomBackground.notifier).state =
-      data.terminalCustomBackground;
-  container
-      .read(terminalCustomPalette.notifier)
-      .state = data.terminalCustomPalette.length == 16
-      ? data.terminalCustomPalette
-      : kDefaultTerminalCustomPalette;
-  container.read(useMaterialContextMenu.notifier).state =
-      data.useMaterialContextMenu;
-  container
-      .read(serialProvider.notifier)
-      .setBaudRate(data.serialDefaultBaudRate);
-  container
-      .read(serialProvider.notifier)
-      .setAutoReconnect(data.serialAutoReconnect);
   // Reconnect last session's port only when the user asked for automatic
   // reconnection; claiming a port uninvited would also fight any other tool
   // the user has open on it.
   if (data.serialAutoReconnect && _lastActivePortPath.isNotEmpty) {
     unawaited(_resumeLastSerialPort());
   }
-  container.read(uploadConfirmStyleProvider.notifier).state =
-      data.uploadConfirmStyle;
-  container.read(fileSortModeProvider.notifier).state =
-      FileSortMode.fromJsonName(data.fileSortMode);
-  container.read(confirmShortcutProvider.notifier).state = data.confirmShortcut;
-  container.read(cancelShortcutProvider.notifier).state = data.cancelShortcut;
-  container.read(webReplHost.notifier).state = data.webReplHost;
-  container.read(webReplPort.notifier).state = data.webReplPort;
-  container.read(webReplPassword.notifier).state = data.webReplPassword;
-  container.read(microPythonStubsEnabled.notifier).state =
-      data.microPythonStubsEnabled;
-  container.read(microPythonStubsAutoDetectLayers.notifier).state =
-      data.microPythonStubsAutoDetectLayers;
-  container.read(microPythonStubsLayers.notifier).state =
-      data.microPythonStubsLayers;
-  container.read(microPythonStubsExtraPaths.notifier).state =
-      data.microPythonStubsExtraPaths;
-  container.read(dataContributionsProvider.notifier).state =
-      data.dataContributions;
-  container
-      .read(dataRegistryProvider)
-      .restoreContributions(data.dataContributions);
 }
 
 // Starts dirty so the first periodic tick persists the freshly restored
@@ -319,13 +199,12 @@ void _startAutoSave() {
     if (!_persistDirty) return;
     unawaited(_savePersistedDataNow());
   });
-  container.read(tabbedViewControllerProvider.notifier).onUnsavedChange = () {
-    _triggerSave();
-  };
-  container.read(pluginManagerProvider.notifier).setOnChanged(() {
-    _triggerPluginSave();
-  });
-  for (final provider in _persistedSettingsProviders) {
+  container.read(tabbedViewControllerProvider.notifier).onUnsavedChange =
+      _triggerSave;
+  container
+      .read(pluginManagerProvider.notifier)
+      .setOnChanged(_triggerPluginSave);
+  for (final provider in persistedSettingProviders) {
     _settingsSubscriptions.add(
       container.listen<Object?>(provider, (_, _) => _triggerSave()),
     );
@@ -369,79 +248,6 @@ void _gatherConsoleOnMobileLayout() {
 
 /// Retained so the settings subscriptions outlive [_startAutoSave]'s scope.
 final List<ProviderSubscription<Object?>> _settingsSubscriptions = [];
-
-/// The settings providers whose values reach `settings.json`.
-///
-/// Dirtying a tab was the only thing that used to mark the persisted state
-/// stale, so a value changed on a settings page was written out only if some
-/// file happened to be edited in the same session. Subscribing to the settings
-/// themselves makes a setting change enough on its own. Keep this list in step
-/// with the providers read by `PersistenceManager.saveFromContainer`.
-final List<StateProvider<Object?>> _persistedSettingsProviders = [
-  editorTextFontProvider,
-  editorFontSize,
-  editorWordWrap,
-  editorLineNumber,
-  editorCodeFolding,
-  editorGuideLines,
-  editorLocalSuggestions,
-  editorKeyboardSuggestions,
-  editorUseSpaceAsTab,
-  editorTabSize,
-  editorGutterDivider,
-  editorSmoothCursor,
-  editorMinimap,
-  editorFormatOnSave,
-  useLsp,
-  lspType,
-  lspWebSocketPath,
-  lspStdioExecutable,
-  lspStdioArgs,
-  lspVirtualEnvironment,
-  lspBasedPyrightTypeCheckingMode,
-  disableWarning,
-  disableError,
-  lspSemanticHighlighting,
-  lspCodeCompletion,
-  lspHoverInfo,
-  lspCodeAction,
-  lspSignatureHelp,
-  lspDocumentColor,
-  lspDocumentHighlight,
-  lspCodeFolding,
-  lspShowInlayHints,
-  lspGoToDefinition,
-  lspRename,
-  lspAlwaysStart,
-  chineseToUnicodeConversion,
-  enableSignalDetection,
-  ensureBoardFilesystemOnConnect,
-  deviceRunChdirToScriptDir,
-  serialDefaultBaudRate,
-  serialAutoReconnect,
-  terminalFontFamily,
-  terminalFontSize,
-  terminalLineHeight,
-  terminalLigatures,
-  terminalAppearance,
-  terminalMinimumContrast,
-  terminalCustomForeground,
-  terminalCustomBackground,
-  terminalCustomPalette,
-  useMaterialContextMenu,
-  uploadConfirmStyleProvider,
-  fileSortModeProvider,
-  confirmShortcutProvider,
-  cancelShortcutProvider,
-  webReplHost,
-  webReplPort,
-  webReplPassword,
-  microPythonStubsEnabled,
-  microPythonStubsAutoDetectLayers,
-  microPythonStubsLayers,
-  microPythonStubsExtraPaths,
-  windowPlacementProvider,
-];
 
 Future<void> _startRuntimeAndPlugins() async {
   final runtimeHost = container.read(pythonRuntimeHostProvider);
@@ -553,19 +359,27 @@ void _announceAdvisories(List<PluginAdvisory> alerts) {
 
 // PyriteIDE: Hello World.
 void main(List<String> arguments) async {
-  GitDebugLog.startSession();
-  GitDebugLog.log('main start');
+  final bootCycle = Stopwatch()..start();
+  AppLog.d('lifecycle', 'main start');
   PyriteWidgetsBinding.ensureInitialized();
 
   // Wait for Material Icons font to be fully loaded before first frame.
   // This prevents the "tofu" (question mark box) issue on desktop platforms.
   await Future.delayed(const Duration(milliseconds: 50));
-  VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
-  GitDebugLog.log('WidgetsFlutterBinding initialized');
-  await GitDebugLog.timeAsync(
-    'git2dart PlatformSpecific.initialize',
-    PlatformSpecific.initialize,
-  );
+  try {
+    VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
+  } catch (error) {
+    // media_kit loads the bundled libmpv here. On old Windows builds that
+    // loader can fail; video preview is a feature, not a reason to keep the
+    // whole IDE from starting.
+    AppLog.w(
+      'lifecycle',
+      'media_kit initialization failed, video playback is unavailable',
+      error: error,
+    );
+  }
+  AppLog.d('lifecycle', 'WidgetsFlutterBinding initialized');
+  await PlatformSpecific.initialize();
 
   persistenceManager = PersistenceManager();
   final PersistedData data = await persistenceManager.loadAll();
@@ -589,7 +403,25 @@ void main(List<String> arguments) async {
 
   container = ProviderContainer();
   _installIdeOutputLogger();
-  GitDebugLog.log('ProviderContainer and global error logging installed');
+  AppLog.d('lifecycle', 'ProviderContainer and global error logging installed');
+
+  // One banner per launch: a report that says "it is slow to start" or "the
+  // board reconnected by itself" has nothing to correlate otherwise, and a run
+  // that ends without an error still leaves evidence it happened.
+  AppLog.session('lifecycle', {
+    'os': '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
+    'dart': Platform.version.split(' ').first,
+    'mode': kReleaseMode
+        ? 'release'
+        : kProfileMode
+        ? 'profile'
+        : 'debug',
+    'locale': Platform.localeName,
+    'cpus': Platform.numberOfProcessors,
+    'plugins': persistedPlugins?.length ?? 0,
+    'pluginMetadata': pluginMetadataLoaded ? 'ok' : 'failed',
+    'bootMs': bootCycle.elapsedMilliseconds,
+  });
 
   _applyData(data);
 
@@ -652,11 +484,11 @@ void main(List<String> arguments) async {
     ).then(
       (removed) {
         if (removed > 0) {
-          GitDebugLog.log('pruned $removed stale board mirror entries');
+          AppLog.d('board', 'pruned $removed stale board mirror entries');
         }
       },
       onError: (Object error) {
-        GitDebugLog.log('board mirror prune failed', error: error);
+        AppLog.d('board', 'board mirror prune failed', error: error);
       },
     ),
   );
@@ -664,7 +496,7 @@ void main(List<String> arguments) async {
   appWindow.bind(container);
   appWindow.init();
 
-  GitDebugLog.log('runApp start');
+  AppLog.d('lifecycle', 'runApp start');
   runApp(
     UncontrolledProviderScope(
       container: container,

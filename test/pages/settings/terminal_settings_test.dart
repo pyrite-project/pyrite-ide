@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pyrite_ide/core/models/terminal_appearance.dart';
+import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/settings.dart';
 import 'package:pyrite_ide/pages/settings/terminal.dart';
 
@@ -153,7 +154,15 @@ void main() {
       container.read(terminalCustomBackground),
       kDefaultTerminalCustomBackground,
     );
-    expect(find.text('终端颜色已恢复默认值'), findsOneWidget);
+    expect(
+      container.read(ideMessageProvider).map((entry) => entry.message),
+      contains('终端颜色已恢复默认值'),
+    );
+
+    // The success message auto-dismisses through a 3s timer scheduled by
+    // `_confirmResetCustomColors`; letting it fire here keeps the timer from
+    // surviving the disposed tree ("A Timer is still pending" assertion).
+    await tester.pump(const Duration(seconds: 3));
   });
 
   testWidgets('custom terminal color layout fits a 375px viewport', (

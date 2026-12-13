@@ -1,12 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/models/settings.dart';
+import 'package:pyrite_ide/core/sdk/plugin_event_bus_provider.dart';
 import 'package:pyrite_ide/core/services/data_registry.dart';
 import 'package:pyrite_ide/core/services/editor/lsp_stubs_refresh.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
@@ -18,8 +20,59 @@ import 'package:pyrite_ide/shared/studio_text.dart';
 class LspSettings extends ConsumerWidget {
   const LspSettings({super.key});
 
+  /// Hands the language server slot to [value] (null = the manual setup).
+  ///
+  /// The IDE owns the handover: it snapshots the user's manual launch when a
+  /// plugin takes the slot and restores it when the slot comes back, and it
+  /// tells the plugin to start or stop through `lsp.server.status`. Plugins
+  /// never remember, restore or second-guess launch settings themselves.
+  void _selectPluginServer(WidgetRef ref, String? value) {
+    final previous = ref.read(lspPluginServerId);
+    if (previous == value) return;
+    if (previous == null && value != null) {
+      // Manual → plugin: keep what the user configured for the hand-back.
+      ref.read(lspManualLaunch.notifier).state = jsonEncode({
+        'type': ref.read(lspType).jsonName,
+        'executable': ref.read(lspStdioExecutable),
+        'args': ref.read(lspStdioArgs),
+        'websocketPath': ref.read(lspWebSocketPath),
+      });
+    } else if (previous != null && value == null) {
+      // Plugin → manual: restore the snapshot the plugin never touched.
+      final raw = ref.read(lspManualLaunch);
+      if (raw != null) {
+        try {
+          final snapshot = jsonDecode(raw) as Map<String, dynamic>;
+          ref.read(lspType.notifier).state =
+              LspType.fromJsonName(snapshot['type']?.toString() ?? '') ??
+              LspType.webSocket;
+          ref.read(lspStdioExecutable.notifier).state =
+              snapshot['executable']?.toString() ?? '';
+          ref.read(lspStdioArgs.notifier).state =
+              snapshot['args']?.toString() ?? '';
+          ref.read(lspWebSocketPath.notifier).state =
+              snapshot['websocketPath']?.toString() ?? '';
+        } on FormatException {
+          // An unreadable snapshot is dropped: the manual fields stay as they
+          // are instead of the settings page failing to render.
+        }
+        ref.read(lspManualLaunch.notifier).state = null;
+      }
+    }
+    ref.read(lspPluginServerId.notifier).state = value;
+    final bus = ref.read(pluginEventBusProvider);
+    if (previous != null) {
+      bus.emit('lsp.server.status', {'serverId': previous, 'running': false});
+    }
+    if (value != null) {
+      bus.emit('lsp.server.status', {'serverId': value, 'running': true});
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final dataRegistry = ref.watch(dataRegistryProvider);
+    final pluginServerId = ref.watch(lspPluginServerId);
     final body = ListView(
       padding: EdgeInsets.all(12),
       children: [
@@ -34,95 +87,6 @@ class LspSettings extends ConsumerWidget {
                 ref.read(useLsp.notifier).state = value;
               },
             ),
-
-            ListTile(title: const UseText(I18nKey.settingsLspConnectionType)),
-            RadioGroup<LspType>(
-              groupValue: ref.watch(lspType),
-              onChanged: (value) {
-                if (value != null) ref.read(lspType.notifier).state = value;
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Column(
-                  children: [
-                    RadioListTile<LspType>(
-                      title: const Text("WebSocket"),
-                      subtitle: const UseText(
-                        I18nKey.settingsLspWebSocketSubtitle,
-                      ),
-                      value: LspType.webSocket,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                    RadioListTile<LspType>(
-                      title: const Text("stdio"),
-                      subtitle: const UseText(I18nKey.settingsLspStdioSubtitle),
-                      value: LspType.stdio,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (ref.watch(lspType) == LspType.webSocket) ...[
-              ListTile(
-                title: const UseText(I18nKey.settingsLspWebSocketAddress),
-                subtitle: Text("ws://${ref.watch(lspWebSocketPath)}"),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showPathDialog(context, ref),
-              ),
-            ] else ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Column(
-                  children: [
-                    TextFormField(
-                      initialValue: ref.read(lspStdioExecutable),
-                      decoration: const InputDecoration(
-                        label: UseText(I18nKey.settingsLspExecutablePath),
-                        helper: UseText(I18nKey.settingsLspExecutablePathHint),
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (value) {
-                        ref.read(lspStdioExecutable.notifier).state = value;
-                      },
-                      onFieldSubmitted: (value) {
-                        ref.read(lspStdioExecutable.notifier).state = value
-                            .trim();
-                        showIdeSuccess(
-                          context,
-                          translateForWidget(
-                            ref,
-                            I18nKey.settingsLspExecutableUpdated,
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      initialValue: ref.read(lspStdioArgs),
-                      decoration: const InputDecoration(
-                        label: UseText(I18nKey.settingsLspArgs),
-                        helper: UseText(I18nKey.settingsLspArgsHint),
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (value) {
-                        ref.read(lspStdioArgs.notifier).state = value;
-                      },
-                      onFieldSubmitted: (value) {
-                        ref.read(lspStdioArgs.notifier).state = value.trim();
-                        showIdeSuccess(
-                          context,
-                          translateForWidget(
-                            ref,
-                            I18nKey.settingsLspArgsUpdated,
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ],
             ListTile(
               leading: const Icon(Icons.folder_outlined),
               title: const UseText(I18nKey.settingsLspVirtualEnvironment),
@@ -142,24 +106,125 @@ class LspSettings extends ConsumerWidget {
           ],
         ),
         SettingsSection(
-          title: I18nKey.settingsLspBasedPyrightSection,
+          title: I18nKey.settingsLspPluginServerSection,
           children: [
-            ListTile(
-              leading: const Icon(Icons.rule_outlined),
-              title: const UseText(
-                I18nKey.settingsLspBasedPyrightTypeCheckingMode,
+            RadioGroup<String?>(
+              groupValue: pluginServerId,
+              onChanged: (value) {
+                _selectPluginServer(ref, value);
+              },
+              child: Column(
+                children: [
+                  RadioListTile<String?>(
+                    title: const UseText(I18nKey.settingsLspPluginServerManual),
+                    value: null,
+                    controlAffinity: ListTileControlAffinity.trailing,
+                  ),
+                  for (final server in dataRegistry.allLspServers)
+                    RadioListTile<String?>(
+                      title: Text(
+                        server.label.isEmpty ? server.serverId : server.label,
+                      ),
+                      subtitle: Text('by ${server.pluginId}'),
+                      value: server.serverId,
+                      controlAffinity: ListTileControlAffinity.trailing,
+                    ),
+                ],
               ),
-              subtitle: UseText(
-                _basedPyrightTypeCheckingModeLabel(
-                  ref.watch(lspBasedPyrightTypeCheckingMode),
-                ),
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () =>
-                  _showBasedPyrightTypeCheckingModeDialog(context, ref),
             ),
           ],
         ),
+        if (pluginServerId == null)
+          SettingsSection(
+            title: I18nKey.settingsLspConnectionType,
+            children: [
+              RadioGroup<LspType>(
+                groupValue: ref.watch(lspType),
+                onChanged: (value) {
+                  if (value != null) ref.read(lspType.notifier).state = value;
+                },
+                child: Column(
+                  children: [
+                    RadioListTile<LspType>(
+                      title: const Text("WebSocket"),
+                      subtitle: const UseText(
+                        I18nKey.settingsLspWebSocketSubtitle,
+                      ),
+                      value: LspType.webSocket,
+                      controlAffinity: ListTileControlAffinity.trailing,
+                    ),
+                    RadioListTile<LspType>(
+                      title: const Text("stdio"),
+                      subtitle: const UseText(I18nKey.settingsLspStdioSubtitle),
+                      value: LspType.stdio,
+                      controlAffinity: ListTileControlAffinity.trailing,
+                    ),
+                  ],
+                ),
+              ),
+              if (ref.watch(lspType) == LspType.webSocket)
+                ListTile(
+                  title: const UseText(I18nKey.settingsLspWebSocketAddress),
+                  subtitle: Text("ws://${ref.watch(lspWebSocketPath)}"),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showPathDialog(context, ref),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  child: Column(
+                    children: [
+                      TextFormField(
+                        initialValue: ref.read(lspStdioExecutable),
+                        decoration: const InputDecoration(
+                          label: UseText(I18nKey.settingsLspExecutablePath),
+                          helper: UseText(
+                            I18nKey.settingsLspExecutablePathHint,
+                          ),
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (value) {
+                          ref.read(lspStdioExecutable.notifier).state = value;
+                        },
+                        onFieldSubmitted: (value) {
+                          ref.read(lspStdioExecutable.notifier).state = value
+                              .trim();
+                          showIdeSuccess(
+                            context,
+                            translateForWidget(
+                              ref,
+                              I18nKey.settingsLspExecutableUpdated,
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        initialValue: ref.read(lspStdioArgs),
+                        decoration: const InputDecoration(
+                          label: UseText(I18nKey.settingsLspArgs),
+                          helper: UseText(I18nKey.settingsLspArgsHint),
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (value) {
+                          ref.read(lspStdioArgs.notifier).state = value;
+                        },
+                        onFieldSubmitted: (value) {
+                          ref.read(lspStdioArgs.notifier).state = value.trim();
+                          showIdeSuccess(
+                            context,
+                            translateForWidget(
+                              ref,
+                              I18nKey.settingsLspArgsUpdated,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         SettingsSection(
           title: I18nKey.settingsLspDiagnosticsSection,
           children: [
@@ -666,13 +731,15 @@ class LspSettings extends ConsumerWidget {
             decoration: InputDecoration(
               label: const UseText(I18nKey.settingsLspVirtualEnvironment),
               helper: const UseText(I18nKey.settingsLspVirtualEnvironmentHint),
-              suffixIcon: IconButton(
-                tooltip: translateInContext(context, I18nKey.lspPickVirtualEnv),
-                icon: const Icon(Icons.folder_open_outlined),
-                onPressed: () async {
-                  final directoryPath = await getDirectoryPath();
-                  if (directoryPath != null) c[0].text = directoryPath;
-                },
+              suffixIcon: TooltipAnchor(
+                message: translateInContext(context, I18nKey.lspPickVirtualEnv),
+                child: IconButton(
+                  icon: const Icon(Icons.folder_open_outlined),
+                  onPressed: () async {
+                    final directoryPath = await getDirectoryPath();
+                    if (directoryPath != null) c[0].text = directoryPath;
+                  },
+                ),
               ),
             ),
           ),
@@ -710,48 +777,6 @@ class LspSettings extends ConsumerWidget {
       ),
     );
   }
-
-  void _showBasedPyrightTypeCheckingModeDialog(
-    BuildContext context,
-    WidgetRef ref,
-  ) {
-    final current = ref.read(lspBasedPyrightTypeCheckingMode);
-    showDialog(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: const UseText(I18nKey.settingsLspBasedPyrightTypeCheckingMode),
-        children: BasedPyrightTypeCheckingMode.values.map((mode) {
-          return SimpleDialogOption(
-            child: ListTile(
-              title: UseText(_basedPyrightTypeCheckingModeLabel(mode)),
-              trailing: mode == current ? const Icon(Icons.check) : null,
-              minTileHeight: 0,
-              onTap: () {
-                ref.read(lspBasedPyrightTypeCheckingMode.notifier).state = mode;
-                refreshOpenLspConfiguration(ref.read);
-                Navigator.pop(context);
-              },
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  I18nKey _basedPyrightTypeCheckingModeLabel(
-    BasedPyrightTypeCheckingMode mode,
-  ) => switch (mode) {
-    BasedPyrightTypeCheckingMode.off =>
-      I18nKey.settingsLspBasedPyrightTypeCheckingModeOff,
-    BasedPyrightTypeCheckingMode.basic =>
-      I18nKey.settingsLspBasedPyrightTypeCheckingModeBasic,
-    BasedPyrightTypeCheckingMode.standard =>
-      I18nKey.settingsLspBasedPyrightTypeCheckingModeStandard,
-    BasedPyrightTypeCheckingMode.strict =>
-      I18nKey.settingsLspBasedPyrightTypeCheckingModeStrict,
-    BasedPyrightTypeCheckingMode.all =>
-      I18nKey.settingsLspBasedPyrightTypeCheckingModeAll,
-  };
 }
 
 /// A labelled on/off switch backed by one settings provider.
@@ -820,20 +845,26 @@ class _StubsLayerTile extends StatelessWidget {
       trailing: Wrap(
         spacing: 4,
         children: [
-          IconButton(
-            tooltip: translate(I18nKey.commonMoveUp),
-            onPressed: canMoveUp ? onMoveUp : null,
-            icon: const Icon(Icons.keyboard_arrow_up),
+          TooltipAnchor(
+            message: translate(I18nKey.commonMoveUp),
+            child: IconButton(
+              onPressed: canMoveUp ? onMoveUp : null,
+              icon: const Icon(Icons.keyboard_arrow_up),
+            ),
           ),
-          IconButton(
-            tooltip: translate(I18nKey.commonMoveDown),
-            onPressed: canMoveDown ? onMoveDown : null,
-            icon: const Icon(Icons.keyboard_arrow_down),
+          TooltipAnchor(
+            message: translate(I18nKey.commonMoveDown),
+            child: IconButton(
+              onPressed: canMoveDown ? onMoveDown : null,
+              icon: const Icon(Icons.keyboard_arrow_down),
+            ),
           ),
-          IconButton(
-            tooltip: translate(I18nKey.gitDelete),
-            onPressed: onDelete,
-            icon: const Icon(Icons.delete_outline),
+          TooltipAnchor(
+            message: translate(I18nKey.gitDelete),
+            child: IconButton(
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline),
+            ),
           ),
         ],
       ),

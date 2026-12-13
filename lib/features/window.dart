@@ -1,38 +1,42 @@
 import 'dart:async';
 import 'dart:io';
+
+import 'package:code_forge/code_forge.dart' show editorModifierKeys;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:pyrite_ide/core/constants/window.dart';
 import 'package:pyrite_ide/core/constants/theme_density.dart';
+import 'package:pyrite_ide/core/constants/window.dart';
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
-import 'package:pyrite_ide/core/sdk/activation_manager.dart';
-import 'package:pyrite_ide/core/services/editor/desktop_terminal_provider.dart';
-import 'package:pyrite_ide/core/services/editor/editor_controller_provider.dart';
-import 'package:pyrite_ide/core/services/data_registry.dart';
-import 'package:pyrite_ide/core/services/editor/editor_split.dart';
-import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
-import 'package:pyrite_ide/core/services/file/local_tree.dart';
-import 'package:pyrite_ide/core/services/file/file_provider.dart';
-import 'package:pyrite_ide/core/services/function_page.dart';
-import 'package:pyrite_ide/features/function_page/console_tabs.dart';
+import 'package:pyrite_ide/core/models/editor.dart';
 import 'package:pyrite_ide/core/models/pane_edge.dart';
 import 'package:pyrite_ide/core/models/window_placement.dart';
-import 'package:pyrite_ide/core/services/editor/editor_layout_commands.dart';
-import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/sdk/activation_manager.dart';
 import 'package:pyrite_ide/core/services/app.dart';
+import 'package:pyrite_ide/core/services/data_registry.dart';
+import 'package:pyrite_ide/core/services/editor/desktop_terminal_provider.dart';
+import 'package:pyrite_ide/core/services/editor/editor_controller_provider.dart';
+import 'package:pyrite_ide/core/services/editor/editor_layout_commands.dart';
+import 'package:pyrite_ide/core/services/editor/editor_split.dart';
+import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
+import 'package:pyrite_ide/core/services/file/file_provider.dart';
+import 'package:pyrite_ide/core/services/file/local_tree.dart';
+import 'package:pyrite_ide/core/services/function_page.dart';
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
+import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/persistence/app_persistence.dart';
 import 'package:pyrite_ide/core/services/window_placement.dart';
 import 'package:pyrite_ide/features/command_palette/command_palette.dart';
 import 'package:pyrite_ide/features/command_palette/editor_palette_hooks.dart';
 import 'package:pyrite_ide/features/command_palette/palette_entry.dart';
+import 'package:pyrite_ide/features/function_page/console_tabs.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
 import 'package:pyrite_ide/shared/tabbed_view/unsaved_tab_guard.dart';
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:tabbed_view/tabbed_view.dart';
 import 'package:window_manager/window_manager.dart';
-import 'package:code_forge/code_forge.dart' show editorModifierKeys;
 
 class UseWindow with WindowListener {
   ProviderContainer? _container;
@@ -144,6 +148,9 @@ class UseWindow with WindowListener {
       );
     }
     if (!mayClose) return;
+    // A shutdown is the last moment the log can record that plugins and
+    // terminals were asked to stop, and how long that took.
+    AppLog.i('lifecycle', 'closing window; stopping plugins and terminals');
     _closing = true;
     _placementCaptureTimer?.cancel();
     await _captureWindowPlacement(force: true);
@@ -154,10 +161,20 @@ class UseWindow with WindowListener {
         _closeDesktopTerminals(),
         _stopPlugins(),
       ]).timeout(const Duration(seconds: 2));
-    } catch (_) {
+    } catch (error) {
+      AppLog.w(
+        'lifecycle',
+        'shutdown cleanup did not finish in time',
+        error: error,
+      );
     } finally {
       await windowManager.setPreventClose(false);
       await windowManager.destroy();
+      // The buffered tail of this session is the part worth keeping: it holds
+      // whatever went wrong during shutdown. exit() does not run the flush
+      // timer.
+      AppLog.i('lifecycle', 'window destroyed; flushing log');
+      AppLog.flushSync();
       exit(0);
     }
   }
@@ -236,13 +253,56 @@ class UseWindow with WindowListener {
     switch (choice) {
       case _ExitChoice.saveAll:
         final notifier = container.read(fileProvider.notifier);
+        final failures = <String>[];
         for (final tab in unsaved) {
-          // One unreadable file must not strand the rest of the saves, and it
-          // must not keep the window open either -- the buffer is already
-          // persisted for the next session.
+          // One unreadable file must not strand the rest of the saves.
+          final path = editorTabValueOf(tab)?.filePath ?? '';
           try {
-            await notifier.saveTab(tab);
-          } catch (_) {}
+            if (!await notifier.saveTab(tab)) {
+              // Distinguish a read-only buffer from a cancelled overwrite
+              // prompt so the report says why the file was left unwritten.
+              final readOnly =
+                  editorTabValueOf(tab)?.editorController?.readOnly == true;
+              failures.add(
+                tr(I18nKey.appExitSaveFailedFile, {
+                  'path': path,
+                  'reason': tr(
+                    readOnly
+                        ? I18nKey.appExitSaveFailedReadOnly
+                        : I18nKey.appExitSaveFailedCancelled,
+                  ),
+                }),
+              );
+            }
+          } catch (error) {
+            AppLog.w(
+              'window',
+              'saving a tab before close failed tab=$path',
+              error: error,
+            );
+            failures.add(
+              tr(I18nKey.appExitSaveFailedFile, {
+                'path': path,
+                'reason': tr(I18nKey.appExitSaveFailedError),
+              }),
+            );
+          }
+        }
+        // A refused save (the user cancelled an external-overwrite prompt, or
+        // the buffer cannot be written back) leaves the tab dirty; closing
+        // now would drop the edits the user asked to keep. Say which files were
+        // left behind instead of silently doing nothing.
+        if (failures.isNotEmpty) {
+          container
+              .read(ideMessageProvider.notifier)
+              .show(
+                '${tr(I18nKey.appExitSaveFailedTitle)}\n'
+                '${failures.join('\n')}',
+                type: IdeMessageType.error,
+                duration: const Duration(seconds: 12),
+                closeable: true,
+              );
+          return false;
         }
         container
             .read(ideMessageProvider.notifier)
@@ -383,7 +443,11 @@ class UseWindow with WindowListener {
           ?.read(desktopTerminalProvider.notifier)
           .closeAll()
           .timeout(const Duration(seconds: 1));
-    } catch (_) {}
+    } catch (error) {
+      // A terminal that does not close leaves a shell process behind, which is
+      // the usual reason a rebuild fails with "file in use".
+      AppLog.w('lifecycle', 'closing desktop terminals failed', error: error);
+    }
   }
 
   Future<void> _stopPlugins() async {
@@ -394,7 +458,9 @@ class UseWindow with WindowListener {
           ?.read(activationManagerProvider.notifier)
           .deactivateAllForShutdown()
           .timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    } catch (error) {
+      AppLog.w('lifecycle', 'deactivating plugins failed', error: error);
+    }
   }
 }
 
@@ -405,9 +471,15 @@ class UseTitleBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final double titleBarHeight = Platform.isMacOS ? 36 : 45;
-    final double appIconSize = Platform.isMacOS ? 14 : 28;
-    final double leftPadding = Platform.isMacOS
+    // Same dual check the macOS menu mount uses (`app.dart`): a macOS host
+    // running another target is only ever the test environment, so the target
+    // decides the chrome. Keying everything on one flag keeps the four
+    // branches below from drifting apart.
+    final bool isMac =
+        Platform.isMacOS || defaultTargetPlatform == TargetPlatform.macOS;
+    final double titleBarHeight = isMac ? 36 : 45;
+    final double appIconSize = isMac ? 14 : 28;
+    final double leftPadding = isMac
         ? 80
         : ThemeDensityTokens.forStyle(ref.watch(themeStyle)).navRailWidth / 2 -
               appIconSize / 2;
@@ -425,8 +497,8 @@ class UseTitleBar extends ConsumerWidget {
               height: appIconSize,
             ),
             SizedBox(width: 20),
-            if (!Platform.isMacOS) AppActionBar(),
-            Expanded(child: Platform.isMacOS ? SizedBox() : WindowActionBar()),
+            if (!isMac) AppActionBar(),
+            Expanded(child: isMac ? SizedBox() : WindowActionBar()),
           ],
         ),
       ),
@@ -702,7 +774,7 @@ class WindowActionBar extends ConsumerWidget {
         ),
         IconButton(
           icon: Icon(Icons.minimize, size: 18),
-          onPressed: () => windowManager.minimize(),
+          onPressed: windowManager.minimize,
         ),
         FutureBuilder<bool>(
           future: windowManager.isMaximized(),
@@ -727,7 +799,7 @@ class WindowActionBar extends ConsumerWidget {
             context,
           ).colorScheme.error.withValues(alpha: 0.3),
           icon: Icon(Icons.close, size: 20),
-          onPressed: () => windowManager.close(),
+          onPressed: windowManager.close,
         ),
       ],
     );
