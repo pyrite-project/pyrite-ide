@@ -92,14 +92,25 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining(project.name), findsOneWidget);
+      expect(find.text(project.name), findsOneWidget);
+      expect(find.byTooltip(project.name), findsNothing);
+      expect(
+        find.byIcon(
+          project.kind == ProjectKind.mpy
+              ? Icons.memory_outlined
+              : Icons.extension_outlined,
+        ),
+        findsOneWidget,
+      );
       final button = tester.widget<IconButton>(
         find.widgetWithIcon(IconButton, Icons.sync_alt),
       );
       expect(button.onPressed != null, project.canSync);
       await tester.tap(find.byTooltip('项目操作'));
       await tester.pumpAndSettle();
-      expect(find.text('project.toml'), findsOneWidget);
+      expect(find.text('项目设置'), findsOneWidget);
+      expect(find.text('复制项目路径'), findsOneWidget);
+      expect(find.text('project.toml'), findsNothing);
       await tester.tap(find.text('关闭项目'));
       await tester.pumpAndSettle();
       expect(container.read(fileProvider), isNull);

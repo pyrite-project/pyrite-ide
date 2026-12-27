@@ -155,11 +155,8 @@ StateProvider<bool> chineseToUnicodeConversion = StateProvider<bool>(
   (ref) => true,
 );
 
-/// Ordering of sibling entries in both file trees.
-///
-/// One setting for the local workspace and the board: the two panes sit side
-/// by side, and having them disagree about where a file is would defeat the
-/// point of the mirrored view.
+/// 本地与板端共用排序方式设置。
+/// 本地始终将文件夹排在前面；板端按名称排序时仍混排文件夹与文件。
 StateProvider<FileSortMode> fileSortModeProvider = StateProvider<FileSortMode>(
   (ref) => FileSortMode.byName,
 );

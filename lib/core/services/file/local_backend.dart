@@ -95,7 +95,7 @@ Future<List<TreeNode<FileSystemItem>>> buildFileListItems(
   }
 
   items.sort(
-    (a, b) => compareFileTreeEntries(
+    (a, b) => compareLocalFileTreeEntries(
       firstIsFolder: a.data is FolderItem,
       firstName: a.data.name,
       secondIsFolder: b.data is FolderItem,

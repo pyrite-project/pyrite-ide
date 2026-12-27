@@ -19,6 +19,8 @@ void main() {
     for (final name in ['b.py', 'a.txt', 'c.py', 'z.md']) {
       await File(path.join(temporaryDirectory.path, name)).writeAsString('');
     }
+    await Directory(path.join(temporaryDirectory.path, 'zeta')).create();
+    await Directory(path.join(temporaryDirectory.path, 'Alpha')).create();
     container = ProviderContainer();
     container.read(fileProvider.notifier).setDirectory(temporaryDirectory);
   });
@@ -36,20 +38,17 @@ void main() {
       .map((node) => node.data.name)
       .toList();
 
-  test('switching the sort mode reorders the tree', () async {
+  test('switching the sort mode reorders roots with folders first', () async {
     container.read(fileSortModeProvider.notifier).state = FileSortMode.byName;
     await container
         .read(localFileItemsProvider.notifier)
         .buildRootFileListItems();
-    // ignore: avoid_print
-    print('byName -> ${rootNames()}');
+    expect(rootNames(), ['Alpha', 'zeta', 'a.txt', 'b.py', 'c.py', 'z.md']);
 
     container.read(fileSortModeProvider.notifier).state = FileSortMode.byType;
-    await Future<void>.delayed(const Duration(milliseconds: 200));
     await container
         .read(localFileItemsProvider.notifier)
         .buildRootFileListItems();
-    // ignore: avoid_print
-    print('byType -> ${rootNames()}');
+    expect(rootNames(), ['Alpha', 'zeta', 'z.md', 'b.py', 'c.py', 'a.txt']);
   });
 }

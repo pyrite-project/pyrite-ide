@@ -9,6 +9,7 @@ import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/models/editor.dart';
 import 'package:pyrite_ide/core/services/editor/editor_split.dart';
 import 'package:pyrite_ide/core/services/file/canonical_path.dart';
+import 'package:pyrite_ide/core/services/project/plugin_details.dart';
 import 'package:pyrite_ide/core/services/project/project_context.dart';
 import 'package:pyrite_ide/core/services/project/project_creation.dart';
 import 'package:pyrite_ide/shared/tabbed_view/unsaved_tab_guard.dart';
@@ -41,33 +42,61 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
   ProjectKind _kind = ProjectKind.mpy;
   String _deviceRoot = mpyDefaultDeviceRoot;
   bool _submitting = false;
-  bool _legacyPluginOnly = false;
+  bool _migrating = false;
+  PluginDetails? _pluginDetails;
+  String? _initialPluginSource;
+  int _expLockedTaps = 0;
+  bool get _expUnlocked => _expLockedTaps >= 5;
   String? _applyError;
 
   @override
   void initState() {
     super.initState();
-    final workspace = widget.workspacePath;
-    _nameController = TextEditingController(
-      text: widget.initialize && workspace != null
-          ? p.basename(p.normalize(workspace))
-          : '',
-    );
+    final workspace = widget.workspacePath?.trim() ?? '';
+    final normalizedWorkspace = workspace.isEmpty
+        ? null
+        : p.normalize(workspace);
+    if (widget.initialize && normalizedWorkspace != null) {
+      final projectType = FileSystemEntity.typeSync(
+        p.join(normalizedWorkspace, projectConfigFileName),
+        followLinks: false,
+      );
+      final pluginType = FileSystemEntity.typeSync(
+        p.join(normalizedWorkspace, pluginManifestFileName),
+        followLinks: false,
+      );
+      if (projectType == FileSystemEntityType.notFound &&
+          pluginType != FileSystemEntityType.notFound) {
+        _migrating = true;
+        _kind = ProjectKind.plugin;
+        if (pluginType == FileSystemEntityType.file) {
+          try {
+            final source = File(
+              p.join(normalizedWorkspace, pluginManifestFileName),
+            ).readAsStringSync();
+            _pluginDetails = PluginDetails.parse(source);
+            _initialPluginSource = source;
+          } on Exception {
+            // 迁移计划会给出读取或解析失败的具体原因。
+          }
+        }
+      }
+    }
+    final defaultName = _migrating
+        ? _migrationDefaultName(normalizedWorkspace!)
+        : widget.initialize && normalizedWorkspace != null
+        ? p.basename(normalizedWorkspace)
+        : '';
+    _nameController = TextEditingController(text: defaultName);
     _locationController = TextEditingController(text: widget.initialParentPath);
     _nameController.addListener(_handleFieldChanged);
     _locationController.addListener(_handleFieldChanged);
-    if (widget.initialize && workspace != null) {
-      final hasPluginManifest = File(
-        p.join(workspace, pluginManifestFileName),
-      ).existsSync();
-      final hasProjectManifest = File(
-        p.join(workspace, projectConfigFileName),
-      ).existsSync();
-      if (hasPluginManifest && !hasProjectManifest) {
-        _legacyPluginOnly = true;
-        _kind = ProjectKind.plugin;
-      }
-    }
+  }
+
+  String _migrationDefaultName(String workspacePath) {
+    final manifestName = _pluginDetails?.name.trim() ?? '';
+    if (manifestName.isNotEmpty) return manifestName;
+    return p.basename(workspacePath);
   }
 
   @override
@@ -93,13 +122,16 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
     return ProjectCreationPlan(
       rootPath: '',
       kind: _kind,
-      name: widget.initialize
+      name: _migrating
+          ? _nameController.text.trim()
+          : widget.initialize
           ? (workspace.isEmpty ? '' : p.basename(p.normalize(workspace)))
           : _nameController.text.trim(),
       deviceRoot: _kind == ProjectKind.mpy ? _deviceRoot : null,
       changes: const [],
       preserved: const [],
       blockers: [message],
+      migration: _migrating,
     );
   }
 
@@ -108,6 +140,17 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
       final workspace = widget.workspacePath?.trim() ?? '';
       if (workspace.isEmpty) {
         return _planBlocker(t(I18nKey.projectBlockerNoWorkspace));
+      }
+      if (_migrating) {
+        final plan = planProjectMigration(
+          rootPath: workspace,
+          name: _nameController.text,
+        );
+        if (plan.canApply &&
+            plan.pluginManifestSource != _initialPluginSource) {
+          return _planBlocker(t(I18nKey.projectMigrateChanged));
+        }
+        return plan;
       }
       return planProjectCreation(
         rootPath: workspace,
@@ -135,7 +178,9 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
   }) {
     if (plan.changes.isEmpty) return const [];
     final targets = {
-      for (final path in plan.writeTargets) canonicalLocalPath(path),
+      for (final path in plan.writeTargets) openFileIdentity(path),
+      if (plan.migration)
+        openFileIdentity(p.join(plan.rootPath, pluginManifestFileName)),
     };
     if (targets.isEmpty) return const [];
     final container = ProviderScope.containerOf(context, listen: false);
@@ -146,7 +191,7 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
       if (value == null || value.isBoardFile == true) continue;
       final filePath = value.filePath;
       if (filePath.isEmpty) continue;
-      if (!targets.contains(canonicalLocalPath(filePath))) continue;
+      if (!targets.contains(openFileIdentity(filePath))) continue;
       final displayPath =
           plan.rootPath.isNotEmpty && p.isWithin(plan.rootPath, filePath)
           ? p.relative(filePath, from: plan.rootPath)
@@ -176,7 +221,7 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
     }
   }
 
-  // 提交界面已展示的预览，避免重新生成计划导致额外写入。
+  // 提交当前计划，写入前由 applyProjectCreation 再次复核文件系统。
   Future<void> _submit(ProjectCreationPlan plan) async {
     if (_submitting) return;
     String t(I18nKey key, [Map<String, String> values = const {}]) =>
@@ -227,6 +272,15 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
     };
   }
 
+  void _handleExpTap() {
+    if (!_expUnlocked) _expLockedTaps++;
+    if (!_expUnlocked) return;
+    setState(() {
+      _kind = ProjectKind.exp;
+      _applyError = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -240,10 +294,14 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
       ...plan.blockers,
       ..._collectUnsavedBlockers(plan, translate: t),
     ];
-    final title = widget.initialize
+    final title = _migrating
+        ? t(I18nKey.projectMigrate)
+        : widget.initialize
         ? t(I18nKey.fileWorkspaceInit)
         : t(I18nKey.fileWorkspaceNew);
-    final subtitle = widget.initialize
+    final subtitle = _migrating
+        ? t(I18nKey.projectMigrateSubtitle)
+        : widget.initialize
         ? t(I18nKey.projectInitializeSubtitle)
         : t(I18nKey.projectNewSubtitle);
 
@@ -281,23 +339,25 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _buildKindSelector(t, scheme),
-                      if (_kind == ProjectKind.mpy) ...[
+                      if (_migrating)
+                        ..._buildMigrationBody(t, scheme)
+                      else ...[
+                        _buildKindSelector(t, scheme),
+                        if (_kind == ProjectKind.mpy) ...[
+                          const SizedBox(height: 12),
+                          _buildDeviceRootSelector(t, scheme),
+                        ],
                         const SizedBox(height: 12),
-                        _buildDeviceRootSelector(t, scheme),
+                        if (widget.initialize)
+                          _buildDirectoryInfo(t, scheme)
+                        else
+                          _buildCreateFields(t),
                       ],
-                      const SizedBox(height: 12),
-                      if (widget.initialize)
-                        _buildDirectoryInfo(t, scheme)
-                      else
-                        _buildCreateFields(t),
-                      const SizedBox(height: 14),
-                      _buildPreview(plan, t, scheme),
                       if (blockers.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         _buildIssues(blockers, scheme),
                       ],
-                      if (_applyError != null) ...[
+                      if (_applyError != null && blockers.isEmpty) ...[
                         const SizedBox(height: 10),
                         _buildIssues([_applyError!], scheme),
                       ],
@@ -325,7 +385,9 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
                           ? null
                           : () => _submit(plan),
                       child: Text(
-                        widget.initialize
+                        _migrating
+                            ? t(I18nKey.projectConfirmMigrate)
+                            : widget.initialize
                             ? t(I18nKey.projectConfirmInitialize)
                             : t(I18nKey.projectConfirmCreate),
                       ),
@@ -341,6 +403,14 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
   }
 
   Widget _buildKindSelector(_ProjectTranslate t, ColorScheme scheme) {
+    final kinds = widget.initialize
+        ? const [ProjectKind.plain, ProjectKind.mpy, ProjectKind.plugin]
+        : const [
+            ProjectKind.plain,
+            ProjectKind.mpy,
+            ProjectKind.plugin,
+            ProjectKind.exp,
+          ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -348,29 +418,26 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
           spacing: 8,
           runSpacing: 6,
           children: [
-            for (final kind in const [
-              ProjectKind.plain,
-              ProjectKind.mpy,
-              ProjectKind.plugin,
-              ProjectKind.exp,
-            ])
-              ChoiceChip(
-                key: Key('project-kind-${kind.name}'),
-                label: Text(_kindLabel(kind, t)),
-                selected: kind != ProjectKind.exp && _kind == kind,
-                onSelected:
-                    kind == ProjectKind.exp ||
-                        (widget.initialize && kind == ProjectKind.plain) ||
-                        _submitting ||
-                        (_legacyPluginOnly && kind != ProjectKind.plugin)
-                    ? null
-                    : (_) {
-                        setState(() {
-                          _kind = kind;
-                          _applyError = null;
-                        });
-                      },
-              ),
+            for (final kind in kinds)
+              if (kind == ProjectKind.exp)
+                _buildExpChip(t, scheme)
+              else
+                ChoiceChip(
+                  key: Key('project-kind-${kind.name}'),
+                  label: Text(_kindLabel(kind, t)),
+                  selected: _kind == kind,
+                  onSelected:
+                      (widget.initialize && kind == ProjectKind.plain) ||
+                          _submitting
+                      ? null
+                      : (_) {
+                          setState(() {
+                            if (!_expUnlocked) _expLockedTaps = 0;
+                            _kind = kind;
+                            _applyError = null;
+                          });
+                        },
+                ),
           ],
         ),
         const SizedBox(height: 8),
@@ -381,6 +448,26 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
           ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ],
+    );
+  }
+
+  Widget _buildExpChip(_ProjectTranslate t, ColorScheme scheme) {
+    final chip = ChoiceChip(
+      key: const Key('project-kind-exp'),
+      label: Text(_kindLabel(ProjectKind.exp, t)),
+      selected: _expUnlocked && _kind == ProjectKind.exp,
+      labelStyle: _expUnlocked
+          ? null
+          : TextStyle(color: scheme.onSurfaceVariant.withValues(alpha: 0.7)),
+      backgroundColor: _expUnlocked ? null : scheme.surfaceContainerHighest,
+      side: _expUnlocked ? null : BorderSide(color: scheme.outlineVariant),
+      onSelected: _submitting ? null : (_) => _handleExpTap(),
+    );
+    if (_expUnlocked) return chip;
+    return Tooltip(
+      message: 'Work In Progress...',
+      waitDuration: Duration.zero,
+      child: chip,
     );
   }
 
@@ -503,89 +590,90 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
     );
   }
 
-  Widget _buildPreview(
-    ProjectCreationPlan plan,
-    _ProjectTranslate t,
-    ColorScheme scheme,
-  ) {
-    final rows = <Widget>[];
-    for (final change in plan.changes) {
-      final IconData iconData;
-      final String text;
-      switch (change.kind) {
-        case ProjectChangeKind.createDirectory:
-          iconData = Icons.create_new_folder_outlined;
-          text = t(I18nKey.projectPreviewCreateDir, {
-            'path': change.relativePath == '.'
-                ? plan.rootPath
-                : '${change.relativePath}/',
-          });
-        case ProjectChangeKind.createFile:
-          iconData = Icons.note_add_outlined;
-          text = t(I18nKey.projectPreviewCreateFile, {
-            'path': change.relativePath,
-          });
-        case ProjectChangeKind.appendFile:
-          iconData = Icons.edit_note_outlined;
-          text = t(I18nKey.projectPreviewAppendFile, {
-            'path': change.relativePath,
-            'rule': projectPrivateIgnoreRule,
-          });
-      }
-      rows.add(
-        _previewRow(
-          key: ValueKey('preview-${change.kind.name}-${change.relativePath}'),
-          icon: iconData,
-          color: scheme.primary,
-          text: text,
+  List<Widget> _buildMigrationBody(_ProjectTranslate t, ColorScheme scheme) {
+    final details = _pluginDetails;
+    final id = details?.id.trim() ?? '';
+    final version = details?.version.trim() ?? '';
+    return [
+      TextField(
+        key: const Key('project-name-field'),
+        controller: _nameController,
+        enabled: !_submitting,
+        decoration: InputDecoration(
+          labelText: t(I18nKey.projectNameLabel),
+          border: const OutlineInputBorder(),
+          isDense: true,
         ),
-      );
-    }
-    for (final preservedPath in plan.preserved) {
-      rows.add(
-        _previewRow(
-          key: ValueKey('preview-keep-$preservedPath'),
-          icon: Icons.push_pin_outlined,
-          color: scheme.onSurfaceVariant,
-          text: t(I18nKey.projectPreviewKeep, {'path': preservedPath}),
+      ),
+      const SizedBox(height: 12),
+      Container(
+        key: const Key('project-migrate-details'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: scheme.outlineVariant),
         ),
-      );
-    }
-    return Container(
-      key: const Key('project-preview'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _detailRow(
+              key: const Key('project-migrate-id'),
+              label: t(I18nKey.projectMigrateIdLabel),
+              value: id.isEmpty ? '—' : id,
+              scheme: scheme,
+            ),
+            _detailRow(
+              key: const Key('project-migrate-version'),
+              label: t(I18nKey.projectMigrateVersionLabel),
+              value: version.isEmpty ? '—' : version,
+              scheme: scheme,
+            ),
+            _detailRow(
+              key: const Key('project-migrate-location'),
+              label: t(I18nKey.projectLocationLabel),
+              value: widget.workspacePath?.trim() ?? '',
+              scheme: scheme,
+            ),
+          ],
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            t(I18nKey.projectPreviewTitle),
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          const SizedBox(height: 6),
-          if (rows.isEmpty)
-            Text(
-              t(I18nKey.projectPreviewNoChanges),
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-            )
-          else
-            ...rows,
-        ],
+      const SizedBox(height: 12),
+      Container(
+        key: const Key('project-migrate-notice'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: scheme.secondaryContainer.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.info_outline, size: 18, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                [
+                  t(I18nKey.projectMigrateNotice),
+                  if (details?.isV2 == false) t(I18nKey.projectLegacyHint),
+                ].join('\n'),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ],
+        ),
       ),
-    );
+    ];
   }
 
-  Widget _previewRow({
+  Widget _detailRow({
     required Key key,
-    required IconData icon,
-    required Color color,
-    required String text,
+    required String label,
+    required String value,
+    required ColorScheme scheme,
   }) {
     return Padding(
       key: key,
@@ -593,10 +681,17 @@ class _ProjectCreationDialogState extends ConsumerState<ProjectCreationDialog> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 8),
+          SizedBox(
+            width: 88,
+            child: Text(
+              label,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
           Expanded(
-            child: Text(text, style: Theme.of(context).textTheme.bodySmall),
+            child: Text(value, style: Theme.of(context).textTheme.bodyMedium),
           ),
         ],
       ),

@@ -5,11 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/models/editor.dart';
 import 'package:pyrite_ide/core/services/editor/editor_split.dart';
 import 'package:pyrite_ide/core/services/editor/tabbed_view_controller_provider.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
+import 'package:pyrite_ide/core/services/project/project_creation.dart';
 import 'package:pyrite_ide/features/project/project_actions.dart';
 import 'package:tabbed_view/tabbed_view.dart' hide TabbedView;
 
@@ -169,7 +171,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('action-init')));
     await tester.pumpAndSettle();
-    expect(find.text('初始化当前目录'), findsWidgets);
+    expect(find.text(I18nKey.fileWorkspaceInit.fallback), findsWidgets);
     await tester.tap(find.byKey(const Key('project-confirm-button')));
     await tester.pumpAndSettle();
 
@@ -193,5 +195,84 @@ void main() {
       isTrue,
     );
     await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('旧插件目录的初始化入口直接进入迁移并刷新项目', (tester) async {
+    final legacy = Directory(p.join(temp.path, 'legacy'))..createSync();
+    const legacySource = '''
+[general]
+name = "Legacy"
+id = "legacy-plugin-id"
+version = "1.0.0"
+type = "ui"
+''';
+    final pluginToml = File(p.join(legacy.path, 'plugin.toml'))
+      ..writeAsStringSync(legacySource);
+    final container = await pumpHarness(tester);
+    container.read(fileProvider.notifier).setDirectory(legacy);
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('action-init')));
+    await tester.pumpAndSettle();
+    expect(find.text(I18nKey.projectMigrate.fallback), findsOneWidget);
+    expect(find.text('Legacy'), findsOneWidget);
+    expect(find.text('legacy-plugin-id'), findsOneWidget);
+    expect(find.text('1.0.0'), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+
+    await tester.tap(find.byKey(const Key('project-confirm-button')));
+    await tester.pumpAndSettle();
+
+    expect(pluginToml.readAsStringSync(), legacySource);
+    expect(
+      File(p.join(legacy.path, 'project.toml')).readAsStringSync(),
+      'kind = "plugin"\nname = "Legacy"\n',
+    );
+    expect(
+      File(p.join(legacy.path, '.gitignore')).readAsStringSync(),
+      '/$projectPrivateDirName/\n',
+    );
+    expect(File(p.join(legacy.path, '__main__.py')).existsSync(), isFalse);
+    expect(container.read(fileProvider)?.path, p.normalize(legacy.path));
+    for (
+      var i = 0;
+      i < 20 && container.read(localFileItemsProvider).isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    final names = container
+        .read(localFileItemsProvider)
+        .map((node) => node.data.name)
+        .toSet();
+    expect(names, contains('project.toml'));
+    expect(names, contains('plugin.toml'));
+    expect(names, isNot(contains('__main__.py')));
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('取消旧插件迁移不写入文件', (tester) async {
+    final legacy = Directory(p.join(temp.path, 'legacy-cancel'))..createSync();
+    const legacySource = '[general]\nname = "Legacy"\n';
+    final pluginToml = File(p.join(legacy.path, 'plugin.toml'))
+      ..writeAsStringSync(legacySource);
+    final container = await pumpHarness(tester);
+    container.read(fileProvider.notifier).setDirectory(legacy);
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('action-init')));
+    await tester.pumpAndSettle();
+    expect(find.text(I18nKey.projectMigrate.fallback), findsOneWidget);
+    await tester.tap(find.byKey(const Key('project-cancel-button')));
+    await tester.pumpAndSettle();
+
+    expect(pluginToml.readAsStringSync(), legacySource);
+    expect(File(p.join(legacy.path, 'project.toml')).existsSync(), isFalse);
+    expect(File(p.join(legacy.path, '.gitignore')).existsSync(), isFalse);
+    expect(File(p.join(legacy.path, '__main__.py')).existsSync(), isFalse);
+    expect(container.read(fileProvider)?.path, p.normalize(legacy.path));
   });
 }

@@ -127,7 +127,7 @@ class MacOSMenu extends ConsumerWidget {
                     runEditor((editor) => createProject(editor, ref)),
               ),
               PlatformMenuItem(
-                label: t(I18nKey.fileWorkspaceInit),
+                label: t(initializeProjectLabel(ref)),
                 onSelected: canInitialize
                     ? () => runEditor(
                         (editor) =>

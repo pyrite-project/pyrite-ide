@@ -25,12 +25,12 @@ import 'package:pyrite_ide/core/services/file/local_backend.dart' as local;
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/project/private_path.dart';
-import 'package:pyrite_ide/core/services/project/project_context.dart';
 import 'package:pyrite_ide/core/services/project/project_provider.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
 import 'package:pyrite_ide/core/services/serial/device_executor.dart';
 import 'package:pyrite_ide/core/utils/display_path.dart';
 import 'package:pyrite_ide/features/project/project_actions.dart';
+import 'package:pyrite_ide/features/project/workspace_actions.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
 import 'package:pyrite_ide/shared/pyrite_context_menu.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -1412,11 +1412,7 @@ class ProjectFiles extends ConsumerWidget {
     );
   }
 
-  Widget buildLocalHeader(
-    BuildContext context,
-    WidgetRef ref,
-    Directory localWorkspace,
-  ) {
+  Widget buildLocalHeader(BuildContext context, WidgetRef ref) {
     final canSync = ref.watch(projectProvider).asData?.value?.canSync ?? false;
     final selectionMode = ref.watch(localFileSelectionModeProvider);
     final controller = ref.watch(localFileTreeViewControllerProvider);
@@ -1433,7 +1429,6 @@ class ProjectFiles extends ConsumerWidget {
                   I18nKey.fileSelectedCount,
                 ).replaceAll('{count}', selectedCount.toString())
               : I18nKey.fileLocalProjectTitle,
-          subtitle: localWorkspace.path,
           leadingIcon: selectionMode ? Icons.checklist : Icons.folder_outlined,
           compact: true,
           actions: selectionMode
@@ -1803,8 +1798,8 @@ class ProjectFiles extends ConsumerWidget {
       final compact = ref.watch(themeStyle) == ThemeStyle.compact;
       return Column(
         children: [
-          buildLocalHeader(context, ref, localWorkspace),
-          if (!selectionMode) const _WorkspaceActions(),
+          buildLocalHeader(context, ref),
+          if (!selectionMode) const WorkspaceActions(),
           Expanded(
             child: SuperTreeView<FileSystemItem>(
               logic: TreeViewConfig(
@@ -2322,96 +2317,5 @@ class ProjectFiles extends ConsumerWidget {
         onAction: () => context.go("/tools"),
       );
     }
-  }
-}
-
-enum _WorkspaceAction { create, initialize, close, open, manifest }
-
-class _WorkspaceActions extends ConsumerWidget {
-  const _WorkspaceActions();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(projectProvider);
-    final project = state.asData?.value;
-    String tr(I18nKey key) => translateForWidget(ref, key);
-    final label = switch (project?.kind) {
-      ProjectKind.plain => tr(I18nKey.fileWorkspacePlain),
-      ProjectKind.mpy => 'MPy · ${project!.name} · ${project.deviceFolder} → /',
-      ProjectKind.plugin => 'Plugin · ${project!.name}',
-      ProjectKind.exp => tr(I18nKey.fileWorkspaceExp),
-      null => state.isLoading ? '…' : tr(I18nKey.fileWorkspaceInvalid),
-    };
-    final error = project?.error;
-    final canInitialize = canInitializeProject(ref);
-    return Padding(
-      padding: const EdgeInsetsDirectional.only(start: 12, end: 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: Tooltip(
-              message: error ?? label,
-              child: Text(
-                error ?? label,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: error == null
-                      ? null
-                      : Theme.of(context).colorScheme.error,
-                ),
-                maxLines: error == null ? 1 : 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-          PopupMenuButton<_WorkspaceAction>(
-            tooltip: tr(I18nKey.fileWorkspaceMenu),
-            iconSize: 18,
-            padding: EdgeInsets.zero,
-            onSelected: (action) {
-              switch (action) {
-                case _WorkspaceAction.create:
-                  createProject(context, ref);
-                case _WorkspaceAction.initialize:
-                  createProject(context, ref, initialize: true);
-                case _WorkspaceAction.close:
-                  closeProject(ref);
-                case _WorkspaceAction.open:
-                  ref.read(localFileItemsProvider.notifier).openFolder();
-                case _WorkspaceAction.manifest:
-                  if (project != null &&
-                      FileSystemEntity.typeSync(
-                            project.manifestPath,
-                            followLinks: false,
-                          ) ==
-                          FileSystemEntityType.file &&
-                      identical(
-                        ref.read(projectProvider).asData?.value,
-                        project,
-                      )) {
-                    ref
-                        .read(tabbedViewControllerProvider.notifier)
-                        .openFile(context, file: File(project.manifestPath));
-                  }
-              }
-            },
-            itemBuilder: (_) => [
-              if (project != null && project.kind != ProjectKind.plain)
-                PopupMenuItem(
-                  value: _WorkspaceAction.manifest,
-                  child: Text(path.basename(project.manifestPath)),
-                ),
-              for (final item in {
-                _WorkspaceAction.create: I18nKey.fileWorkspaceNew,
-                _WorkspaceAction.open: I18nKey.menuOpenFolder,
-                if (canInitialize)
-                  _WorkspaceAction.initialize: I18nKey.fileWorkspaceInit,
-                _WorkspaceAction.close: I18nKey.fileWorkspaceClose,
-              }.entries)
-                PopupMenuItem(value: item.key, child: Text(tr(item.value))),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 }

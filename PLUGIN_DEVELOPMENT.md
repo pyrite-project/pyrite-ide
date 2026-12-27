@@ -15,7 +15,7 @@ my-plugin/
 
 入口文件名是固定的 `__main__.py`——宿主按这个名字启动插件，`plugin.toml` 里没有「入口路径」字段。缺这个文件时宿主会直接报 `Plugin entry point does not exist`。
 
-`plugin.toml` 的最小内容（Manifest v2）：
+`plugin.toml` 的最小界面插件示例（Manifest v2，与新建插件项目的模板一致）：
 
 ```toml
 manifest_version = 2
@@ -24,16 +24,25 @@ name = "Hello"
 version = "0.1.0"
 type = "ui"
 protocol_version = 1
-activation_events = ["onCommand:com.example.hello.greet"]
-permissions = ["ui.view", "editor.read"]
+activation_events = ["onView:com.example.hello.main"]
+permissions = ["ui.view"]
 platforms = ["windows", "linux", "macos", "android"]
 
-[[contributes.commands]]
-id = "com.example.hello.greet"
-title = "Say Hello"
+[[contributes.navigation_containers]]
+id = "com.example.hello"
+title = "Hello"
+icon = { material = "extension_outlined" }
+
+[[contributes.views]]
+id = "com.example.hello.main"
+container = "com.example.hello"
+title = "Hello"
+renderer = "native.form"
 ```
 
-把运行所需的源码、资源和 `plugin.toml` 打包成 zip（清单位于包根目录，排除 `project.toml` 和 `.pyrite/`），把后缀改成 `.pyrix`，就能在「插件」页安装。v1 manifest 仍然能装，但新插件请用 v2。
+把运行所需的源码、资源和 `plugin.toml` 打包成 zip（清单位于包根目录，排除 `project.toml` 和 `.pyrite/`），把后缀改成 `.pyrix`，就能在「插件」页安装。安装器要求 Manifest v2。旧目录的“迁移到新版项目格式”只补充 `project.toml` 和必要的忽略规则，不会将 `[general]` 等旧声明转换为 v2。
+
+在“项目设置”中，项目名称与插件名称彼此独立。修改插件 ID 时，IDE 同步更新 v2 清单中的贡献项 ID、容器及菜单引用和关联的激活事件，不会改写 Python 源码或修改已安装的插件。重新打包前，请检查源码中写死的 ID 和外部引用。
 
 ## 2. 插件类型
 

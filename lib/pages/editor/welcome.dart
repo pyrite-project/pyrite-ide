@@ -106,7 +106,7 @@ class EditorWelcome extends ConsumerWidget {
                           ? () => createProject(context, ref, initialize: true)
                           : null,
                       icon: const Icon(Icons.edit_note_outlined),
-                      label: const UseText(I18nKey.fileWorkspaceInit),
+                      label: UseText(initializeProjectLabel(ref)),
                     ),
                     OutlinedButton.icon(
                       onPressed: () => context.go("/tools"),
