@@ -2,6 +2,8 @@ import 'package:path/path.dart' as path;
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/services/device/sync_ignore.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
+import 'package:pyrite_ide/core/services/project/project_context.dart';
 
 /// What a single planned entry will do during a project sync.
 enum BoardSyncAction {
@@ -194,12 +196,14 @@ class BoardSyncPlan {
     required this.entries,
     this.localRoot,
     this.boardRoot = '/',
+    this.project,
     this.truncated = false,
   });
 
   final List<BoardSyncEntry> entries;
   final String? localRoot;
   final String boardRoot;
+  final ProjectContext? project;
 
   /// Whether the local scan behind this plan hit its file limit.
   ///
@@ -526,6 +530,28 @@ BoardSyncEntry _decideByMtime({
   );
 }
 
+/// 强制排除应用于两端的并集，避免把被排除的本地文件当作待下载项。
+bool allowsSyncPath(String relative, ProjectContext? project) {
+  if (relative.isEmpty ||
+      relative.contains(RegExp(r'[:\\\x00]')) ||
+      relative
+          .split('/')
+          .any((part) => part.isEmpty || part == '.' || part == '..') ||
+      isProjectPrivatePath(relative)) {
+    return false;
+  }
+  if (project == null || project.kind == ProjectKind.plain) return true;
+  const controlFiles = {
+    'project.toml',
+    'plugin.toml',
+    '.gitignore',
+    syncIgnoreFileName,
+    '.git',
+  };
+  return project.canSync &&
+      !relative.toLowerCase().split('/').any(controlFiles.contains);
+}
+
 /// Builds the whole plan from two snapshots.
 ///
 /// Union of both sides, sorted by path so the preview is stable between runs.
@@ -541,6 +567,7 @@ BoardSyncPlan buildSyncPlan({
   BoardSyncDirection direction = BoardSyncDirection.none,
   bool includeUnchanged = true,
   SyncIgnoreRules ignore = const SyncIgnoreRules.empty(),
+  ProjectContext? project,
   I18nTranslate? translate,
 }) {
   final allPaths = <String>{...local.files.keys, ...board.files.keys}.toList()
@@ -549,6 +576,7 @@ BoardSyncPlan buildSyncPlan({
   final tr = translate ?? fallbackTranslate;
   final entries = <BoardSyncEntry>[];
   for (final relativePath in allPaths) {
+    if (!allowsSyncPath(relativePath, project)) continue;
     var entry = buildSyncEntry(
       relativePath: relativePath,
       local: local.files[relativePath],
@@ -568,7 +596,10 @@ BoardSyncPlan buildSyncPlan({
         note: tr(I18nKey.devicesSyncNoteLocalScanTruncated),
       );
     }
-    if (ignore.shouldIgnore(relativePath)) {
+    final workspacePath = project?.kind == ProjectKind.mpy
+        ? path.join(project!.deviceFolder, relativePath)
+        : relativePath;
+    if (ignore.shouldIgnore(workspacePath)) {
       entry = entry.copyWith(ignoredByDefault: true);
     }
     if (!includeUnchanged && !entry.isChanged) continue;
@@ -586,6 +617,7 @@ BoardSyncPlan buildSyncPlan({
     entries: entries,
     localRoot: local.root,
     boardRoot: board.root ?? '/',
+    project: project,
     truncated: local.truncated,
   );
 }

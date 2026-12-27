@@ -10,6 +10,7 @@ import 'package:pyrite_ide/core/services/device/file_hash.dart';
 import 'package:pyrite_ide/core/services/device/transfer_control.dart';
 import 'package:pyrite_ide/core/services/file/board_backend.dart';
 import 'package:pyrite_ide/core/services/file/file_ops.dart';
+import 'package:pyrite_ide/core/services/project/project_context.dart';
 
 /// In-memory BoardFileBackend that records every write and never touches a
 /// device. Only the methods the sync executor actually calls are implemented.
@@ -190,6 +191,111 @@ void main() {
 
   BoardSyncPlan planOf(List<BoardSyncEntry> entries) =>
       BoardSyncPlan(entries: entries, localRoot: tempDir.path);
+
+  group('项目同步边界', () {
+    late _FakeBoardBackend backend;
+    late BoardSyncExecutor executor;
+    setUp(() {
+      backend = _FakeBoardBackend();
+      final container = ProviderContainer(
+        overrides: [boardFileBackendProvider.overrideWithValue(backend)],
+      );
+      addTearDown(container.dispose);
+      executor = BoardSyncExecutor(
+        ops: container.read(_testOpsProvider),
+        progress: container.read(fileTransferProgressProvider.notifier),
+      );
+    });
+
+    Future<BoardSyncPlan> preview() async => buildWorkspaceSyncPlan(
+      ops: executor.ops,
+      localRoot: tempDir.path,
+      boardRoot: '/focused',
+      project: await ProjectContext.load(tempDir),
+    );
+
+    test('设备根双向映射，忽略仍相对工作区，设备焦点不影响项目同步', () async {
+      await writeLocal('project.toml', 'kind="mpy"\n[device]\nroot="src"');
+      await writeLocal('tools/build.py', 'local');
+      await writeLocal('src/lib/code.py', 'code');
+      await writeLocal('src/ignored.py', 'skip');
+      await writeLocal(
+        '.pyrsyncignore',
+        'src/ignored.py\nsrc/ignored-board.py',
+      );
+      await writeLocal('src/.pyrite/device.json', 'private');
+      for (final file in [
+        'recv.py',
+        'ignored-board.py',
+        '.pyrite/local.json',
+        'project.toml',
+        '.git/config',
+      ]) {
+        backend.files[file] = Uint8List.fromList([42]);
+      }
+      final plan = await preview();
+      expect(plan.localRoot, path.join(tempDir.path, 'src'));
+      expect(plan.boardRoot, '/');
+      expect(
+        plan.ignoredEntries.map((e) => e.relativePath),
+        unorderedEquals(['ignored.py', 'ignored-board.py']),
+      );
+      final selected = plan.defaultSelection.map((e) => e.relativePath).toSet();
+      expect(selected, {'lib/code.py', 'recv.py'});
+      final result = await executor.execute(
+        plan: plan,
+        localRoot: plan.localRoot!,
+        selectedPaths: selected,
+      );
+      expect(result.transferred, 2);
+      expect(backend.writtenPaths, ['lib/code.py']);
+      expect(
+        await File(path.join(tempDir.path, 'src', 'recv.py')).readAsBytes(),
+        [42],
+      );
+    });
+
+    test('平铺目录两端均不传项目清单，预览失效后拒绝写入', () async {
+      await writeLocal('project.toml', 'kind="mpy"');
+      await writeLocal('.gitignore', '/.pyrite/');
+      await writeLocal('main.py', 'test');
+      final plan = await preview();
+      expect(plan.entries.map((e) => e.relativePath), ['main.py']);
+      await writeLocal('project.toml', 'kind="plugin"');
+      final result = await executor.execute(
+        plan: plan,
+        localRoot: tempDir.path,
+      );
+      expect(result.transferred, 0);
+      expect(result.error, isNotNull);
+      expect(backend.files, isEmpty);
+    });
+
+    test('手工拼出的选择也不能传本地状态或沿链接下载', () async {
+      await writeLocal('.pyrite/device.json', 'private');
+      await Link(
+        path.join(tempDir.path, 'alias'),
+      ).create(path.join(tempDir.path, '.pyrite'));
+      backend.files['alias/device.json'] = Uint8List(8);
+      backend.files['.pyrite/other'] = Uint8List(1);
+      final result = await executor.execute(
+        plan: planOf([
+          uploadEntry('.pyrite/device.json', 7),
+          downloadEntry('.pyrite/other', 1),
+          downloadEntry('alias/device.json', 8),
+        ]),
+        localRoot: tempDir.path,
+      );
+      expect(result.transferred, 0);
+      expect(backend.folders, isEmpty);
+      expect(
+        await File(
+          path.join(tempDir.path, '.pyrite', 'device.json'),
+        ).readAsString(),
+        'private',
+      );
+    }, skip: Platform.isWindows);
+  });
 
   test(
     'a truncated plan never downloads an unscanned board-only path',

@@ -29,6 +29,9 @@ import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
+import 'package:pyrite_ide/core/services/project/project_context.dart';
+import 'package:pyrite_ide/core/services/project/project_provider.dart';
 import 'package:pyrite_ide/core/services/search/search_provider.dart';
 import 'package:pyrite_ide/core/services/search/search_service.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
@@ -1023,6 +1026,13 @@ class _EditCoreState extends ConsumerState<EditCore> {
   ) async {
     try {
       _releaseDiffPreview(ref);
+      if (!isSafeLocalTransferPath(pending.localPath) ||
+          isProjectPrivatePath(pending.targetPath)) {
+        ref
+            .read(ideMessageProvider.notifier)
+            .error(translateForWidget(ref, I18nKey.fileWorkspacePrivate));
+        return;
+      }
       final currentContent = pending.content;
       await ref
           .read(boardProvider)
@@ -1066,6 +1076,13 @@ class _EditCoreState extends ConsumerState<EditCore> {
     BuildContext context,
   ) async {
     try {
+      if (!isSafeLocalTransferPath(pending.localPath) ||
+          isProjectPrivatePath(pending.boardPath)) {
+        ref
+            .read(ideMessageProvider.notifier)
+            .error(translateForWidget(ref, I18nKey.fileWorkspacePrivate));
+        return;
+      }
       final currentContent = pending.content;
       await File(pending.localPath).writeAsString(currentContent);
       ref
@@ -1615,6 +1632,30 @@ Future<void> runCurrentFile(BuildContext context, WidgetRef ref) async {
     return;
   }
 
+  final activeTabValue = ref.read(activeEditorTabProvider).value;
+  final workspace = ref.read(fileProvider);
+  ProjectContext? project;
+  if (activeTabValue != null &&
+      activeTabValue.isBoardFile != true &&
+      workspace != null) {
+    // 监听事件可能晚于保存后的快捷键，发往设备前再检查磁盘上的映射。
+    project = await ProjectContext.load(workspace);
+    if (!context.mounted ||
+        !identical(workspace, ref.read(fileProvider)) ||
+        !identical(activeTabValue, ref.read(activeEditorTabProvider).value)) {
+      return;
+    }
+  }
+  if (!ref.read(canRunActiveScriptProvider) ||
+      (project != null &&
+          activeTabValue != null &&
+          !project.isSafeScript(activeTabValue.filePath))) {
+    ref
+        .read(ideMessageProvider.notifier)
+        .error(translateForWidget(ref, I18nKey.fileWorkspaceBlocked));
+    return;
+  }
+
   final stdoutDecoder = const Utf8Decoder(allowMalformed: true)
       .startChunkedConversion(
         StringConversionSink.fromStringSink(
@@ -1630,17 +1671,12 @@ Future<void> runCurrentFile(BuildContext context, WidgetRef ref) async {
   var started = false;
   beginReplRunOutput();
 
-  // With the setting on, the run executes from the file's own directory so
-  // relative imports and data paths work unchanged. Device files know their
-  // directory directly; workspace files follow the board-sync mapping of the
-  // workspace root onto the device root.
-  final activeTabValue = ref.read(activeEditorTabProvider).value;
   final runDirectory = ref.read(deviceRunChdirToScriptDir)
       ? resolveDeviceRunWorkingDirectory(
           isBoardFile: activeTabValue?.isBoardFile,
           boardFilePath: activeTabValue?.boardFilePath,
           localFilePath: activeTabValue?.filePath,
-          workspaceRootPath: ref.read(fileProvider)?.path,
+          workspaceRootPath: project?.syncRoot,
         )
       : null;
 

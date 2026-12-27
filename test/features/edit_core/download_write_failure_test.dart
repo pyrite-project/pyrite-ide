@@ -24,108 +24,118 @@ void main() {
     }
   });
 
-  testWidgets('a failed download write releases the diff preview', (
-    tester,
-  ) async {
-    bool rustReady;
-    try {
-      final probe = PyriteCodeForgeController();
-      probe.dispose();
-      rustReady = true;
-    } catch (_) {
-      rustReady = false;
-    }
-    if (!rustReady) {
-      markTestSkipped(
-        'code_forge 原生库未构建（RustLib.init 失败），'
-        '跳过下载写失败回归；构建 code_forge 原生库后本测试会自动运行。',
+  for (final (name, privateTarget) in [
+    ('a failed download write releases the diff preview', false),
+    ('差异确认不覆盖私有目录中的文件，且恢复可编辑状态', true),
+  ]) {
+    testWidgets(name, (tester) async {
+      bool rustReady;
+      try {
+        final probe = PyriteCodeForgeController();
+        probe.dispose();
+        rustReady = true;
+      } catch (_) {
+        rustReady = false;
+      }
+      if (!rustReady) {
+        markTestSkipped(
+          'code_forge 原生库未构建（RustLib.init 失败），'
+          '跳过下载写失败回归；构建 code_forge 原生库后本测试会自动运行。',
+        );
+        return;
+      }
+
+      final dir = Directory.systemTemp.createTempSync(
+        'pyrite_download_release',
       );
-      return;
-    }
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}${Platform.pathSeparator}main.py')
+        ..writeAsStringSync('print(1)\n');
 
-    final dir = Directory.systemTemp.createTempSync('pyrite_download_release');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final file = File('${dir.path}${Platform.pathSeparator}main.py')
-      ..writeAsStringSync('print(1)\n');
+      final controller = PyriteCodeForgeController()..text = 'print(1)\n';
+      addTearDown(controller.dispose);
+      // The pending download has already put the editor in its preview state.
+      controller.readOnly = true;
 
-    final controller = PyriteCodeForgeController()..text = 'print(1)\n';
-    addTearDown(controller.dispose);
-    // The pending download has already put the editor in its preview state.
-    controller.readOnly = true;
+      final container = ProviderContainer(
+        overrides: [
+          useLsp.overrideWith((ref) => false),
+          editorControllerMapProvider.overrideWith(
+            (ref) => _StubControllerMap(ref, controller),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
 
-    final container = ProviderContainer(
-      overrides: [
-        useLsp.overrideWith((ref) => false),
-        editorControllerMapProvider.overrideWith(
-          (ref) => _StubControllerMap(ref, controller),
+      final state = File('${dir.path}/.pyrite/device.json');
+      if (privateTarget) {
+        state.parent.createSync();
+        state.writeAsStringSync('original');
+      }
+      ensurePendingFileProviders(file.path);
+      container
+          .read(pendingDownloadProviderMap[file.path]!.notifier)
+          .state = PendingDownload(
+        diff: DiffInfo(
+          addedRanges: const [],
+          removedRanges: const [],
+          unifiedLines: const [],
+          addCount: 0,
+          removeCount: 0,
         ),
-      ],
-    );
-    addTearDown(container.dispose);
+        boardPath: '/main.py',
+        // 普通写入用目录模拟写入失败；私有文件则可写但必须被拒绝。
+        localPath: privateTarget ? state.path : dir.path,
+        correspondingPath: '/main.py',
+        content: 'print(2)\n',
+      );
 
-    ensurePendingFileProviders(file.path);
-    container
-        .read(pendingDownloadProviderMap[file.path]!.notifier)
-        .state = PendingDownload(
-      diff: DiffInfo(
-        addedRanges: const [],
-        removedRanges: const [],
-        unifiedLines: const [],
-        addCount: 0,
-        removeCount: 0,
-      ),
-      boardPath: '/main.py',
-      // A directory cannot be written as a file, so the local write fails
-      // without racing any permission setup.
-      localPath: dir.path,
-      correspondingPath: '/main.py',
-      content: 'print(2)\n',
-    );
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp.router(
-          routerConfig: GoRouter(
-            routes: [
-              GoRoute(
-                path: '/',
-                builder: (context, state) => Scaffold(
-                  body: EditCore(file: file, editorController: controller),
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            routerConfig: GoRouter(
+              routes: [
+                GoRoute(
+                  path: '/',
+                  builder: (context, state) => Scaffold(
+                    body: EditCore(file: file, editorController: controller),
+                  ),
                 ),
-              ),
-              GoRoute(
-                path: '/file',
-                builder: (context, state) =>
-                    const Scaffold(body: SizedBox.shrink()),
-              ),
-            ],
+                GoRoute(
+                  path: '/file',
+                  builder: (context, state) =>
+                      const Scaffold(body: SizedBox.shrink()),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
+      );
+      await tester.pump();
 
-    expect(
-      find.byIcon(Icons.cloud_download),
-      findsOneWidget,
-      reason: 'the pending download must offer its confirm action',
-    );
+      expect(
+        find.byIcon(Icons.cloud_download),
+        findsOneWidget,
+        reason: 'the pending download must offer its confirm action',
+      );
 
-    await tester.runAsync(() async {
-      await tester.tap(find.byIcon(Icons.cloud_download));
-      // The file write and its failure live off the fake-async clock.
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await tester.runAsync(() async {
+        await tester.tap(find.byIcon(Icons.cloud_download));
+        // The file write and its failure live off the fake-async clock.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+
+      if (privateTarget) expect(state.readAsStringSync(), 'original');
+      expect(
+        controller.readOnly,
+        isFalse,
+        reason:
+            'a failed write leaves nothing to preview; the tab must edit again',
+      );
     });
-    await tester.pumpAndSettle();
-
-    expect(
-      controller.readOnly,
-      isFalse,
-      reason:
-          'a failed write leaves nothing to preview; the tab must edit again',
-    );
-  });
+  }
 }
 
 /// Hands [_releaseDiffPreview] the controller under test without building the

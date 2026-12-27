@@ -32,6 +32,7 @@ import 'package:pyrite_ide/features/command_palette/command_palette.dart';
 import 'package:pyrite_ide/features/command_palette/editor_palette_hooks.dart';
 import 'package:pyrite_ide/features/command_palette/palette_entry.dart';
 import 'package:pyrite_ide/features/function_page/console_tabs.dart';
+import 'package:pyrite_ide/features/project/project_actions.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
 import 'package:pyrite_ide/shared/tabbed_view/unsaved_tab_guard.dart';
 import 'package:screen_retriever/screen_retriever.dart';
@@ -466,17 +467,63 @@ class UseWindow with WindowListener {
 
 enum _ExitChoice { discard, saveAll, cancel }
 
-class UseTitleBar extends ConsumerWidget {
+class UseTitleBar extends ConsumerStatefulWidget {
   const UseTitleBar({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // Same dual check the macOS menu mount uses (`app.dart`): a macOS host
-    // running another target is only ever the test environment, so the target
-    // decides the chrome. Keying everything on one flag keeps the four
-    // branches below from drifting apart.
-    final bool isMac =
-        Platform.isMacOS || defaultTargetPlatform == TargetPlatform.macOS;
+  ConsumerState<UseTitleBar> createState() => _UseTitleBarState();
+}
+
+class _UseTitleBarState extends ConsumerState<UseTitleBar> {
+  bool _isMac = false;
+  bool _openingProject = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 与应用菜单的平台判定一致；macOS 由原生菜单处理快捷键。
+    _isMac = Platform.isMacOS || defaultTargetPlatform == TargetPlatform.macOS;
+    if (!_isMac) {
+      HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (!_isMac) {
+      HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    }
+    super.dispose();
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.keyN) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed ||
+        !keyboard.isShiftPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return false;
+    }
+    if (!mounted) return false;
+    // 对话框或命令面板已打开时，不叠加第二个对话框。
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (_openingProject) return true;
+    _openingProject = true;
+    unawaited(
+      createProject(context, ref).whenComplete(() {
+        _openingProject = false;
+      }),
+    );
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isMac = _isMac;
     final double titleBarHeight = isMac ? 36 : 45;
     final double appIconSize = isMac ? 14 : 28;
     final double leftPadding = isMac
@@ -511,6 +558,8 @@ class AppActionBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final hasWorkspace = ref.watch(fileProvider) != null;
+    final canInitialize = canInitializeProject(ref);
     return MenuBar(
       style: MenuStyle(
         backgroundColor: WidgetStateProperty.all(
@@ -555,6 +604,27 @@ class AppActionBar extends ConsumerWidget {
               I18nKey.menuOpenFolder,
               () => ref.read(localFileItemsProvider.notifier).openFolder(),
               leadingIconData: Icons.folder_open,
+            ),
+            buildMenuItemButton(
+              context,
+              I18nKey.fileWorkspaceNew,
+              () => createProject(context, ref),
+              leadingIconData: Icons.create_new_folder_outlined,
+              shortcut: platformShortcut(LogicalKeyboardKey.keyN, shift: true),
+            ),
+            buildMenuItemButton(
+              context,
+              I18nKey.fileWorkspaceInit,
+              canInitialize
+                  ? () => createProject(context, ref, initialize: true)
+                  : null,
+              leadingIconData: Icons.edit_note_outlined,
+            ),
+            buildMenuItemButton(
+              context,
+              I18nKey.fileWorkspaceClose,
+              hasWorkspace ? () => closeProject(ref) : null,
+              leadingIconData: Icons.folder_off_outlined,
             ),
             PopupMenuDivider(),
             buildMenuItemButton(
