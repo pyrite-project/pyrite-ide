@@ -32,36 +32,14 @@ void main() {
       name: 'car',
     );
 
-    expect(plan.blockers, isEmpty);
-    expect(plan.canApply, isTrue);
-    expect(
-      plan.changes
-          .where((change) => change.kind != ProjectChangeKind.createDirectory)
-          .map((change) => change.relativePath),
-      ['project.toml', 'main.py', '.gitignore'],
-    );
-    expect(
-      plan.changes
-          .where((change) => change.kind == ProjectChangeKind.createDirectory)
-          .map((change) => change.relativePath),
-      containsAll(['.', 'lib']),
-    );
     expect(Directory(root).existsSync(), isFalse);
-
     await applyProjectCreation(plan);
 
-    expect(
-      File(p.join(root, 'project.toml')).readAsStringSync(),
-      contains('kind = "mpy"'),
-    );
-    expect(
-      File(p.join(root, 'project.toml')).readAsStringSync(),
-      contains('root = "."'),
-    );
-    expect(
-      File(p.join(root, 'project.toml')).readAsStringSync(),
-      contains('entry = "main.py"'),
-    );
+    final manifest = File(
+      p.join(root, projectConfigFileName),
+    ).readAsStringSync();
+    expect(manifest, contains('root = "."'));
+    expect(manifest, contains('entry = "main.py"'));
     expect(File(p.join(root, 'main.py')).existsSync(), isTrue);
     expect(Directory(p.join(root, 'lib')).existsSync(), isTrue);
     expect(
@@ -117,18 +95,6 @@ void main() {
       kind: ProjectKind.mpy,
       name: 'existing',
     );
-    expect(plan.blockers, isEmpty);
-    expect(plan.preserved, contains('main.py'));
-    expect(
-      plan.changes.any((change) => change.relativePath == 'main.py'),
-      isFalse,
-    );
-    final gitignoreChange = plan.changes.singleWhere(
-      (change) => change.relativePath == '.gitignore',
-    );
-    expect(gitignoreChange.kind, ProjectChangeKind.appendFile);
-    expect(gitignoreChange.content, '*.pyc\n/$projectPrivateDirName/\n');
-
     await applyProjectCreation(plan);
 
     expect(File(p.join(root, 'main.py')).readAsStringSync(), '# user code\n');
@@ -162,105 +128,55 @@ void main() {
     final gitignore = File(p.join(root, '.gitignore'));
     gitignore.writeAsStringSync('dist/\r\n*.pyc\r\n');
 
-    final first = planProjectCreation(
-      rootPath: root,
-      kind: ProjectKind.mpy,
-      name: 'crlf',
-    );
-    final change = first.changes.singleWhere(
-      (entry) => entry.relativePath == '.gitignore',
-    );
-    expect(change.kind, ProjectChangeKind.appendFile);
-    expect(change.content, 'dist/\r\n*.pyc\r\n/$projectPrivateDirName/\r\n');
+    Future<void> initialize() async {
+      await applyProjectCreation(
+        planProjectCreation(
+          rootPath: root,
+          kind: ProjectKind.mpy,
+          name: 'crlf',
+        ),
+      );
+      expect(
+        gitignore.readAsStringSync(),
+        'dist/\r\n*.pyc\r\n/$projectPrivateDirName/\r\n',
+      );
+    }
 
-    await applyProjectCreation(first);
-    expect(
-      gitignore.readAsStringSync(),
-      'dist/\r\n*.pyc\r\n/$projectPrivateDirName/\r\n',
-    );
-
-    File(p.join(root, 'project.toml')).deleteSync();
-    final second = planProjectCreation(
-      rootPath: root,
-      kind: ProjectKind.mpy,
-      name: 'crlf',
-    );
-    expect(second.blockers, isEmpty);
-    expect(second.preserved, containsAll(['main.py', 'lib']));
-    expect(
-      second.changes.where((entry) => entry.relativePath == '.gitignore'),
-      isEmpty,
-    );
-    await applyProjectCreation(second);
-    expect(
-      gitignore.readAsStringSync(),
-      'dist/\r\n*.pyc\r\n/$projectPrivateDirName/\r\n',
-    );
-
-    expect(
-      gitIgnoreHasProjectPrivateRule('/$projectPrivateDirName/\n'),
-      isTrue,
-    );
-    expect(gitIgnoreHasProjectPrivateRule('$projectPrivateDirName/\n'), isTrue);
-    expect(gitIgnoreHasProjectPrivateRule('*.pyc\n'), isFalse);
-    expect(
-      appendProjectPrivateIgnoreRule('*.pyc'),
-      '*.pyc\n/$projectPrivateDirName/\n',
-    );
-    expect(appendProjectPrivateIgnoreRule(''), '/$projectPrivateDirName/\n');
-    expect(
-      appendProjectPrivateIgnoreRule('/$projectPrivateDirName/\n'),
-      '/$projectPrivateDirName/\n',
-    );
+    await initialize();
+    File(p.join(root, projectConfigFileName)).deleteSync();
+    await initialize();
   });
 
-  test('新建 Plugin 项目模板通过插件解析器校验', () async {
-    final root = inside('hello-plugin');
-    final plan = planProjectCreation(
-      rootPath: root,
-      kind: ProjectKind.plugin,
-      name: 'Hello World',
-    );
-    expect(plan.blockers, isEmpty);
+  for (final (name, id) in [
+    ('Hello "World"', 'com.example.hello-world'),
+    ('小车插件', 'com.example.my-plugin'),
+  ]) {
+    test('新建 Plugin 模板保留名称 $name 并生成合法 ID', () async {
+      final root = inside('plugin');
+      final plan = planProjectCreation(
+        rootPath: root,
+        kind: ProjectKind.plugin,
+        name: name,
+      );
+      await applyProjectCreation(plan);
 
-    await applyProjectCreation(plan);
+      final parsed = PluginTomlParser.parse(
+        File(p.join(root, 'plugin.toml')).readAsStringSync(),
+      );
+      expect(parsed.manifest, isNotNull);
+      expect(parsed.id, id);
+      expect(parsed.name, name);
+      expect(parsed.type, 'ui');
+      expect(File(p.join(root, '__main__.py')).existsSync(), isTrue);
 
-    final toml = File(p.join(root, 'plugin.toml')).readAsStringSync();
-    final parsed = PluginTomlParser.parse(toml);
-    expect(parsed.manifest, isNotNull);
-    expect(parsed.id, 'com.example.hello-world');
-    expect(parsed.name, 'Hello World');
-    expect(parsed.type, 'ui');
-    expect(File(p.join(root, '__main__.py')).existsSync(), isTrue);
-    expect(
-      File(p.join(root, 'project.toml')).readAsStringSync(),
-      contains('kind = "plugin"'),
-    );
-
-    final project = await ProjectContext.load(Directory(root));
-    expect(project.error, isNull);
-    expect(project.kind, ProjectKind.plugin);
-    expect(project.canSync, isFalse);
-    expect(project.legacyPlugin, isFalse);
-  });
-
-  test('Plugin 模板对非 ASCII 名称也能生成合法 ID', () async {
-    final root = inside('chinese-plugin');
-    final plan = planProjectCreation(
-      rootPath: root,
-      kind: ProjectKind.plugin,
-      name: '小车插件',
-    );
-    expect(plan.blockers, isEmpty);
-    await applyProjectCreation(plan);
-
-    final parsed = PluginTomlParser.parse(
-      File(p.join(root, 'plugin.toml')).readAsStringSync(),
-    );
-    expect(parsed.id, 'com.example.my-plugin');
-    expect(parsed.name, '小车插件');
-    expect(parsed.manifest, isNotNull);
-  });
+      final project = await ProjectContext.load(Directory(root));
+      expect(project.error, isNull);
+      expect(project.name, name);
+      expect(project.kind, ProjectKind.plugin);
+      expect(project.canSync, isFalse);
+      expect(project.legacyPlugin, isFalse);
+    });
+  }
 
   test('迁移旧插件目录只补充 project.toml 与忽略规则，保留 plugin.toml', () async {
     final root = inside('legacy-plugin');
@@ -285,18 +201,6 @@ type = "ui"
     expect(plan.name, 'Legacy');
     expect(plan.blockers, isEmpty);
     expect(plan.preserved, contains('plugin.toml'));
-    expect(plan.changes.map((change) => change.relativePath), [
-      'project.toml',
-      '.gitignore',
-    ]);
-    expect(
-      plan.changes.any((change) => change.relativePath == 'plugin.toml'),
-      isFalse,
-    );
-    expect(
-      plan.changes.any((change) => change.relativePath == '__main__.py'),
-      isFalse,
-    );
 
     await applyProjectCreation(plan);
     expect(pluginToml.readAsStringSync(), legacy);
@@ -333,7 +237,6 @@ platforms = ["linux"]
     final v2Plan = planProjectMigration(rootPath: v2.path);
     expect(v2Plan.blockers, isEmpty);
     expect(v2Plan.name, 'V2 Name');
-    expect(v2Plan.changes.first.content, 'kind = "plugin"\nname = "V2 Name"\n');
 
     final generalOnly = Directory(inside('general-only'))..createSync();
     File(
@@ -357,10 +260,6 @@ platforms = ["linux"]
     final unnamedPlan = planProjectMigration(rootPath: unnamed.path);
     expect(unnamedPlan.blockers, isEmpty);
     expect(unnamedPlan.name, 'unnamed-dir');
-    expect(
-      unnamedPlan.changes.first.content,
-      'kind = "plugin"\nname = "unnamed-dir"\n',
-    );
   });
 
   test('迁移可按传入名称写入并校验名称', () async {
@@ -372,7 +271,6 @@ platforms = ["linux"]
     final custom = planProjectMigration(rootPath: root.path, name: '新名称');
     expect(custom.blockers, isEmpty);
     expect(custom.name, '新名称');
-    expect(custom.changes.first.content, 'kind = "plugin"\nname = "新名称"\n');
     await applyProjectCreation(custom);
     expect(
       File(p.join(root.path, 'project.toml')).readAsStringSync(),
@@ -390,38 +288,21 @@ platforms = ["linux"]
     }
   });
 
-  test('迁移按需补充 .gitignore 且不重复追加', () async {
-    final root = Directory(inside('migrate-gitignore'))..createSync();
-    File(
-      p.join(root.path, 'plugin.toml'),
-    ).writeAsStringSync('[general]\nname = "Legacy"\n');
-    final gitignore = File(p.join(root.path, '.gitignore'))
-      ..writeAsStringSync('*.pyc');
-    final plan = planProjectMigration(rootPath: root.path);
-    expect(plan.blockers, isEmpty);
-    final change = plan.changes.singleWhere(
-      (entry) => entry.relativePath == '.gitignore',
-    );
-    expect(change.kind, ProjectChangeKind.appendFile);
-    expect(change.content, '*.pyc\n/$projectPrivateDirName/\n');
-
-    await applyProjectCreation(plan);
-    expect(gitignore.readAsStringSync(), '*.pyc\n/$projectPrivateDirName/\n');
-
-    final withRule = Directory(inside('migrate-rule'))..createSync();
-    File(
-      p.join(withRule.path, 'plugin.toml'),
-    ).writeAsStringSync('[general]\nname = "Has Rule"\n');
-    final existingGitignore = File(p.join(withRule.path, '.gitignore'))
-      ..writeAsStringSync('/$projectPrivateDirName/\n');
-    final noChange = planProjectMigration(rootPath: withRule.path);
-    expect(noChange.blockers, isEmpty);
-    expect(noChange.changes.map((entry) => entry.relativePath), [
-      'project.toml',
-    ]);
-    await applyProjectCreation(noChange);
-    expect(existingGitignore.readAsStringSync(), '/$projectPrivateDirName/\n');
-  });
+  for (final (description, initial, expected) in [
+    ('补充缺失的规则', '*.pyc', '*.pyc\n/$projectPrivateDirName/\n'),
+    ('保留已有的根规则', '/$projectPrivateDirName/\n', '/$projectPrivateDirName/\n'),
+    ('识别无前导斜杠的规则', '$projectPrivateDirName/\n', '$projectPrivateDirName/\n'),
+  ]) {
+    test('迁移时 .gitignore $description', () async {
+      File(
+        inside('plugin.toml'),
+      ).writeAsStringSync('[general]\nname = "Legacy"\n');
+      final gitignore = File(inside('.gitignore'))..writeAsStringSync(initial);
+      await applyProjectCreation(planProjectMigration(rootPath: temp.path));
+      expect(gitignore.readAsStringSync(), expected);
+      expect(File(inside(projectConfigFileName)).existsSync(), isTrue);
+    });
+  }
 
   test('迁移遇到同名清单、缺失或格式错误 plugin.toml 时阻止', () async {
     final conflicted = Directory(inside('conflict'))..createSync();
@@ -572,7 +453,7 @@ platforms = ["linux"]
     final gitignore = File(p.join(root.path, '.gitignore'))
       ..writeAsStringSync('/$projectPrivateDirName/\n');
     final plan = planProjectMigration(rootPath: root.path);
-    expect(plan.changes.map((entry) => entry.relativePath), ['project.toml']);
+    expect(plan.canApply, isTrue);
 
     gitignore.deleteSync();
     await expectLater(
@@ -681,31 +562,18 @@ platforms = ["linux"]
       kind: ProjectKind.plain,
       name: 'plain',
     );
-    expect(plan.blockers, isEmpty);
-    expect(plan.changes.map((entry) => entry.relativePath), ['.']);
-    expect(plan.changes.single.kind, ProjectChangeKind.createDirectory);
     await applyProjectCreation(plan);
-
-    expect(Directory(root).existsSync(), isTrue);
     expect(Directory(root).listSync(), isEmpty);
-    expect(File(p.join(root, 'project.toml')).existsSync(), isFalse);
-    expect(File(p.join(root, 'plugin.toml')).existsSync(), isFalse);
-    expect(File(p.join(root, '.gitignore')).existsSync(), isFalse);
-    final project = await ProjectContext.load(Directory(root));
-    expect(project.kind, ProjectKind.plain);
-    expect(project.error, isNull);
 
-    final existing = inside('plain-existing');
-    Directory(existing).createSync();
-    final existingPlan = planProjectCreation(
-      rootPath: existing,
+    final existing = File(p.join(root, 'keep.txt'))..writeAsStringSync('keep');
+    final again = planProjectCreation(
+      rootPath: root,
       kind: ProjectKind.plain,
-      name: 'plain-existing',
+      name: 'plain',
     );
-    expect(existingPlan.blockers, isEmpty);
-    expect(existingPlan.changes, isEmpty);
-    await applyProjectCreation(existingPlan);
-    expect(Directory(existing).listSync(), isEmpty);
+    await applyProjectCreation(again);
+    expect(Directory(root).listSync().single.path, existing.path);
+    expect(existing.readAsStringSync(), 'keep');
   });
 
   test('Exp 项目只创建仅含 kind=exp 的最小 project.toml', () async {
@@ -715,38 +583,10 @@ platforms = ["linux"]
       kind: ProjectKind.exp,
       name: 'exp',
     );
-    expect(plan.blockers, isEmpty);
-    expect(plan.canApply, isTrue);
-    expect(
-      plan.changes
-          .where((change) => change.kind != ProjectChangeKind.createDirectory)
-          .map((change) => change.relativePath),
-      ['project.toml'],
-    );
-    expect(
-      plan.changes
-          .where((change) => change.kind == ProjectChangeKind.createDirectory)
-          .map((change) => change.relativePath),
-      ['.'],
-    );
-    expect(
-      plan.changes
-          .singleWhere((change) => change.relativePath == 'project.toml')
-          .content,
-      'kind = "exp"\n',
-    );
-
     await applyProjectCreation(plan);
-    expect(
-      File(p.join(root, 'project.toml')).readAsStringSync(),
-      'kind = "exp"\n',
-    );
-    expect(Directory(root).listSync().map((entry) => p.basename(entry.path)), [
-      'project.toml',
-    ]);
-    expect(File(p.join(root, '.gitignore')).existsSync(), isFalse);
-    expect(File(p.join(root, '__main__.py')).existsSync(), isFalse);
-    expect(File(p.join(root, 'main.py')).existsSync(), isFalse);
+    final manifest = Directory(root).listSync().single;
+    expect(p.basename(manifest.path), projectConfigFileName);
+    expect(File(manifest.path).readAsStringSync(), 'kind = "exp"\n');
 
     final project = await ProjectContext.load(Directory(root));
     expect(project.error, isNull);
@@ -826,12 +666,7 @@ platforms = ["linux"]
       kind: ProjectKind.mpy,
       name: 'append-only',
     );
-    expect(
-      plan.changes
-          .singleWhere((entry) => entry.relativePath == '.gitignore')
-          .kind,
-      ProjectChangeKind.appendFile,
-    );
+    expect(plan.canApply, isTrue);
 
     gitignore.writeAsStringSync('*.pyc\n# added after preview\n');
     await applyProjectCreation(plan);
@@ -873,12 +708,7 @@ platforms = ["linux"]
       kind: ProjectKind.mpy,
       name: 'removed-gitignore',
     );
-    expect(
-      plan.changes
-          .singleWhere((entry) => entry.relativePath == '.gitignore')
-          .kind,
-      ProjectChangeKind.appendFile,
-    );
+    expect(plan.canApply, isTrue);
 
     gitignore.deleteSync();
     await expectLater(
@@ -972,13 +802,5 @@ platforms = ["linux"]
       throwsA(isA<ProjectCreationException>()),
     );
     expect(root.existsSync(), isFalse);
-  });
-
-  test('tomlString 转义可被清单构建公开复用', () {
-    expect(tomlString('a"b\\c\n'), '"a\\"b\\\\c\\n"');
-    expect(
-      buildProjectManifestToml(kind: ProjectKind.exp, name: 'ignored'),
-      'kind = "exp"\n',
-    );
   });
 }

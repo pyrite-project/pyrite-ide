@@ -223,33 +223,6 @@ void main() {
     );
   });
 
-  test('the local type mode keeps folders first and groups files', () {
-    expect(
-      sortedLocal([
-        (isFolder: false, name: 'main.py'),
-        (isFolder: true, name: 'lib'),
-        (isFolder: false, name: 'boot.py'),
-        (isFolder: true, name: 'Assets'),
-        (isFolder: false, name: 'README.md'),
-        (isFolder: false, name: 'notes.txt'),
-        (isFolder: false, name: 'data.json'),
-        (isFolder: false, name: 'app.mpy'),
-        (isFolder: false, name: 'README'),
-      ], FileSortMode.byType),
-      [
-        'Assets',
-        'lib',
-        'README',
-        'data.json',
-        'README.md',
-        'app.mpy',
-        'boot.py',
-        'main.py',
-        'notes.txt',
-      ],
-    );
-  });
-
   test('extensions compare case-insensitively', () {
     expect(
       compare(

@@ -14,395 +14,175 @@ import 'package:pyrite_ide/features/window.dart';
 import 'package:pyrite_ide/pages/editor/welcome.dart';
 import 'package:responsive_framework/responsive_framework.dart';
 
-void main() {
-  testWidgets('命令面板提供项目操作并按工作区启用', (tester) async {
-    final temp = Directory.systemTemp.createTempSync('project_palette_test_');
-    addTearDown(() {
-      if (temp.existsSync()) temp.deleteSync(recursive: true);
-    });
-    final container = ProviderContainer(
-      overrides: [
-        projectProvider.overrideWith(
-          (_) => ProjectContext(
-            root: temp.path,
-            kind: ProjectKind.plain,
-            name: 'plain',
-          ),
-        ),
-      ],
-    );
+ProviderContainer _workspace([ProjectKind? kind]) {
+  if (kind == null) {
+    final container = ProviderContainer();
     addTearDown(container.dispose);
-    late List<PaletteEntry> entries;
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          builder: (context, child) => ResponsiveBreakpoints.builder(
-            child: child ?? const SizedBox.shrink(),
-            breakpoints: const [
-              Breakpoint(start: 0, end: 599, name: MOBILE),
-              Breakpoint(start: 600, end: 839, name: TABLET),
-              Breakpoint(start: 840, end: double.infinity, name: DESKTOP),
-            ],
-          ),
-          home: Consumer(
-            builder: (context, ref, _) {
-              entries = buildBuiltinPaletteEntries(context, ref);
-              return const SizedBox.shrink();
-            },
-          ),
+    return container;
+  }
+  final temp = Directory.systemTemp.createTempSync('project_entry_');
+  addTearDown(() => temp.deleteSync(recursive: true));
+  final container = ProviderContainer(
+    overrides: [
+      projectProvider.overrideWith(
+        (_) => ProjectContext(
+          root: temp.path,
+          kind: kind,
+          name: 'demo',
+          legacyPlugin: kind == ProjectKind.plugin,
+          deviceRoot: kind == ProjectKind.mpy ? temp.path : null,
+          entry: kind == ProjectKind.mpy ? 'main.py' : null,
         ),
       ),
-    );
+    ],
+  );
+  addTearDown(container.dispose);
+  container.read(fileProvider.notifier).setDirectory(temp);
+  return container;
+}
 
-    PaletteEntry byId(String id) =>
-        entries.singleWhere((entry) => entry.id == id);
+Future<void> _pump(
+  WidgetTester tester,
+  ProviderContainer container,
+  Widget body,
+) async {
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(home: Scaffold(body: body)),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
 
-    expect(
-      byId('builtin.project.new').title,
-      I18nKey.fileWorkspaceNew.fallback,
-    );
-    expect(byId('builtin.project.new').enabled, isTrue);
-    expect(
-      byId('builtin.project.initialize').title,
-      I18nKey.fileWorkspaceInit.fallback,
-    );
-    expect(byId('builtin.project.initialize').enabled, isFalse);
-    expect(
-      byId('builtin.project.close').title,
-      I18nKey.fileWorkspaceClose.fallback,
-    );
-    expect(byId('builtin.project.close').enabled, isFalse);
+Future<PaletteEntry Function(String)> _pumpPalette(
+  WidgetTester tester,
+  ProviderContainer container,
+) async {
+  late List<PaletteEntry> entries;
+  await _pump(
+    tester,
+    container,
+    ResponsiveBreakpoints.builder(
+      breakpoints: const [
+        Breakpoint(start: 0, end: 599, name: MOBILE),
+        Breakpoint(start: 600, end: 839, name: TABLET),
+        Breakpoint(start: 840, end: double.infinity, name: DESKTOP),
+      ],
+      child: Consumer(
+        builder: (context, ref, _) {
+          entries = buildBuiltinPaletteEntries(context, ref);
+          return const SizedBox.shrink();
+        },
+      ),
+    ),
+  );
+  return (id) => entries.singleWhere((e) => e.id == 'builtin.project.$id');
+}
 
-    container.read(fileProvider.notifier).setDirectory(temp);
+void main() {
+  final dialog = find.byKey(const Key('project-creation-dialog'));
+  final cancel = find.byKey(const Key('project-cancel-button'));
+  final newProject = I18nKey.fileWorkspaceNew.fallback;
+  final close = I18nKey.fileWorkspaceClose.fallback;
+
+  testWidgets('项目上下文未更新时，命令面板仍随工作区关闭和重开切换可用性', (tester) async {
+    final container = _workspace(ProjectKind.plain);
+    final root = container.read(fileProvider)!;
+    final files = container.read(fileProvider.notifier);
+    final action = await _pumpPalette(tester, container);
+    files.closeDirectory();
     await tester.pump();
-
-    expect(byId('builtin.project.initialize').enabled, isTrue);
-    expect(byId('builtin.project.close').enabled, isTrue);
+    expect(action('initialize').enabled, isFalse);
+    expect(action('close').enabled, isFalse);
+    files.setDirectory(root);
+    await tester.pump();
+    expect(action('initialize').enabled, isTrue);
+    expect(action('close').enabled, isTrue);
   });
 
-  testWidgets('欢迎页窄屏显示新建项目与初始化入口且不溢出', (tester) async {
+  for (final (name, kind, initLabel, enabled) in [
+    ('无工作区', null, I18nKey.fileWorkspaceInit, false),
+    ('普通目录', ProjectKind.plain, I18nKey.fileWorkspaceInit, true),
+    ('旧插件', ProjectKind.plugin, I18nKey.projectMigrate, true),
+    ('MPy 项目', ProjectKind.mpy, I18nKey.fileWorkspaceInit, false),
+  ]) {
+    testWidgets('$name：欢迎页、文件菜单和命令面板显示对应的项目操作', (tester) async {
+      final container = _workspace(kind);
+      final action = await _pumpPalette(tester, container);
+      expect(action('new').title, newProject);
+      expect(action('new').enabled, isTrue);
+      expect(action('initialize').title, initLabel.fallback);
+      expect(action('initialize').enabled, enabled);
+      expect(action('close').title, close);
+      expect(action('close').enabled, kind != null);
+
+      await _pump(tester, container, const EditorWelcome());
+      final init = find.text(initLabel.fallback);
+      await tester.ensureVisible(init);
+      final button = tester.widget<OutlinedButton>(
+        find.ancestor(
+          of: init,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is OutlinedButton,
+          ),
+        ),
+      );
+      expect(button.onPressed != null, enabled);
+
+      await _pump(tester, container, const AppActionBar());
+      await tester.tap(find.text(I18nKey.menuFile.fallback));
+      await tester.pumpAndSettle();
+      MenuItemButton item(String label) => tester.widget<MenuItemButton>(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byType(MenuItemButton),
+        ),
+      );
+      expect(item(newProject).onPressed, isNotNull);
+      expect(item(initLabel.fallback).onPressed != null, enabled);
+      expect(item(close).onPressed != null, kind != null);
+    });
+  }
+
+  testWidgets('欢迎页窄屏显示项目入口且能打开新建对话框', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: EditorWelcome())),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await _pump(tester, _workspace(), const EditorWelcome());
     expect(tester.takeException(), isNull);
-
-    final newProject = find.text(I18nKey.fileWorkspaceNew.fallback);
-    final initialize = find.text(I18nKey.fileWorkspaceInit.fallback);
-    expect(newProject, findsOneWidget);
-    expect(initialize, findsOneWidget);
-    final initButton = tester.widget<OutlinedButton>(
-      find.ancestor(
-        of: initialize,
-        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
-      ),
-    );
-    expect(initButton.onPressed, isNull);
-
-    await tester.ensureVisible(newProject);
-    await tester.tap(newProject);
+    expect(find.text(I18nKey.fileWorkspaceInit.fallback), findsOneWidget);
+    await tester.ensureVisible(find.text(newProject));
+    await tester.tap(find.text(newProject));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('project-creation-dialog')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('project-cancel-button')));
+    expect(dialog, findsOneWidget);
+    await tester.tap(cancel);
     await tester.pumpAndSettle();
   });
 
-  testWidgets('欢迎页有工作区时初始化入口可用', (tester) async {
-    final temp = Directory.systemTemp.createTempSync('project_welcome_test_');
-    addTearDown(() {
-      if (temp.existsSync()) temp.deleteSync(recursive: true);
-    });
-    final container = ProviderContainer(
-      overrides: [
-        projectProvider.overrideWith(
-          (_) => ProjectContext(
-            root: temp.path,
-            kind: ProjectKind.plain,
-            name: 'plain',
-          ),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    container.read(fileProvider.notifier).setDirectory(temp);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: EditorWelcome())),
-      ),
-    );
-    await tester.pumpAndSettle();
-
+  testWidgets('欢迎页能打开当前目录的初始化对话框', (tester) async {
+    await _pump(tester, _workspace(ProjectKind.plain), const EditorWelcome());
     final initialize = find.text(I18nKey.fileWorkspaceInit.fallback);
     await tester.ensureVisible(initialize);
-    final initButton = tester.widget<OutlinedButton>(
-      find.ancestor(
-        of: initialize,
-        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
-      ),
-    );
-    expect(initButton.onPressed, isNotNull);
-
     await tester.tap(initialize);
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('project-creation-dialog')), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('project-creation-dialog')),
-        matching: find.text(I18nKey.fileWorkspaceInit.fallback),
-      ),
-      findsOneWidget,
-    );
-    await tester.tap(find.byKey(const Key('project-cancel-button')));
+    expect(find.descendant(of: dialog, matching: initialize), findsOneWidget);
+    await tester.tap(cancel);
     await tester.pumpAndSettle();
-  });
-
-  testWidgets('文件菜单包含项目操作并在无工作区时禁用初始化与关闭', (tester) async {
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: AppActionBar())),
-      ),
-    );
-    await tester.tap(find.text(I18nKey.menuFile.fallback));
-    await tester.pumpAndSettle();
-
-    final newItem = tester.widget<MenuItemButton>(
-      find.ancestor(
-        of: find.text(I18nKey.fileWorkspaceNew.fallback),
-        matching: find.byType(MenuItemButton),
-      ),
-    );
-    final initItem = tester.widget<MenuItemButton>(
-      find.ancestor(
-        of: find.text(I18nKey.fileWorkspaceInit.fallback),
-        matching: find.byType(MenuItemButton),
-      ),
-    );
-    final closeItem = tester.widget<MenuItemButton>(
-      find.ancestor(
-        of: find.text(I18nKey.fileWorkspaceClose.fallback),
-        matching: find.byType(MenuItemButton),
-      ),
-    );
-    expect(newItem.onPressed, isNotNull);
-    expect(initItem.onPressed, isNull);
-    expect(closeItem.onPressed, isNull);
   });
 
   testWidgets('标题栏 Ctrl+Shift+N 打开新建项目对话框', (tester) async {
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: UseTitleBar())),
-      ),
-    );
-    await tester.pump();
-
+    await _pump(tester, _workspace(), const UseTitleBar());
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyN);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
-
-    expect(find.byKey(const Key('project-creation-dialog')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('project-cancel-button')));
+    expect(dialog, findsOneWidget);
+    await tester.tap(cancel);
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('project-creation-dialog')), findsNothing);
+    expect(dialog, findsNothing);
   }, skip: Platform.isMacOS);
-
-  testWidgets('旧插件目录在欢迎页、菜单与命令面板提供迁移', (tester) async {
-    final temp = Directory.systemTemp.createTempSync('project_legacy_test_');
-    addTearDown(() {
-      if (temp.existsSync()) temp.deleteSync(recursive: true);
-    });
-    final container = ProviderContainer(
-      overrides: [
-        projectProvider.overrideWith(
-          (_) => ProjectContext(
-            root: temp.path,
-            kind: ProjectKind.plugin,
-            name: 'legacy',
-            legacyPlugin: true,
-          ),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    container.read(fileProvider.notifier).setDirectory(temp);
-
-    late List<PaletteEntry> entries;
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          builder: (context, child) => ResponsiveBreakpoints.builder(
-            child: child ?? const SizedBox.shrink(),
-            breakpoints: const [
-              Breakpoint(start: 0, end: 599, name: MOBILE),
-              Breakpoint(start: 600, end: 839, name: TABLET),
-              Breakpoint(start: 840, end: double.infinity, name: DESKTOP),
-            ],
-          ),
-          home: Consumer(
-            builder: (context, ref, _) {
-              entries = buildBuiltinPaletteEntries(context, ref);
-              return const SizedBox.shrink();
-            },
-          ),
-        ),
-      ),
-    );
-    expect(
-      entries
-          .singleWhere((entry) => entry.id == 'builtin.project.initialize')
-          .enabled,
-      isTrue,
-    );
-
-    expect(
-      entries.singleWhere((e) => e.id == 'builtin.project.initialize').title,
-      I18nKey.projectMigrate.fallback,
-    );
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: EditorWelcome())),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final initialize = find.text(I18nKey.projectMigrate.fallback);
-    await tester.ensureVisible(initialize);
-    final initButton = tester.widget<OutlinedButton>(
-      find.ancestor(
-        of: initialize,
-        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
-      ),
-    );
-    expect(initButton.onPressed, isNotNull);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: AppActionBar())),
-      ),
-    );
-    await tester.tap(find.text(I18nKey.menuFile.fallback));
-    await tester.pumpAndSettle();
-    final initItem = tester.widget<MenuItemButton>(
-      find.ancestor(
-        of: find.text(I18nKey.projectMigrate.fallback),
-        matching: find.byType(MenuItemButton),
-      ),
-    );
-    expect(initItem.onPressed, isNotNull);
-  });
-
-  testWidgets('已初始化的 MPy 项目在欢迎页、菜单与命令面板禁用初始化', (tester) async {
-    final temp = Directory.systemTemp.createTempSync('project_mpy_test_');
-    addTearDown(() {
-      if (temp.existsSync()) temp.deleteSync(recursive: true);
-    });
-    final container = ProviderContainer(
-      overrides: [
-        projectProvider.overrideWith(
-          (_) => ProjectContext(
-            root: temp.path,
-            kind: ProjectKind.mpy,
-            name: 'car',
-            deviceRoot: temp.path,
-            entry: 'main.py',
-          ),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    container.read(fileProvider.notifier).setDirectory(temp);
-
-    late List<PaletteEntry> entries;
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          builder: (context, child) => ResponsiveBreakpoints.builder(
-            child: child ?? const SizedBox.shrink(),
-            breakpoints: const [
-              Breakpoint(start: 0, end: 599, name: MOBILE),
-              Breakpoint(start: 600, end: 839, name: TABLET),
-              Breakpoint(start: 840, end: double.infinity, name: DESKTOP),
-            ],
-          ),
-          home: Consumer(
-            builder: (context, ref, _) {
-              entries = buildBuiltinPaletteEntries(context, ref);
-              return const SizedBox.shrink();
-            },
-          ),
-        ),
-      ),
-    );
-    PaletteEntry byId(String id) =>
-        entries.singleWhere((entry) => entry.id == id);
-    expect(byId('builtin.project.initialize').enabled, isFalse);
-    expect(byId('builtin.project.close').enabled, isTrue);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: EditorWelcome())),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final initialize = find.text(I18nKey.fileWorkspaceInit.fallback);
-    await tester.ensureVisible(initialize);
-    final initButton = tester.widget<OutlinedButton>(
-      find.ancestor(
-        of: initialize,
-        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
-      ),
-    );
-    expect(initButton.onPressed, isNull);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: AppActionBar())),
-      ),
-    );
-    await tester.tap(find.text(I18nKey.menuFile.fallback));
-    await tester.pumpAndSettle();
-    final initItem = tester.widget<MenuItemButton>(
-      find.ancestor(
-        of: find.text(I18nKey.fileWorkspaceInit.fallback),
-        matching: find.byType(MenuItemButton),
-      ),
-    );
-    final closeItem = tester.widget<MenuItemButton>(
-      find.ancestor(
-        of: find.text(I18nKey.fileWorkspaceClose.fallback),
-        matching: find.byType(MenuItemButton),
-      ),
-    );
-    expect(initItem.onPressed, isNull);
-    expect(closeItem.onPressed, isNotNull);
-  });
 }

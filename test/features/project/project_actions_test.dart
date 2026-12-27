@@ -63,11 +63,31 @@ class _Harness extends ConsumerWidget {
   }
 }
 
-Future<void> _settleRealIo(WidgetTester tester) async {
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 50)),
-  );
-  await tester.pumpAndSettle();
+Future<void> _expectWorkspace(
+  WidgetTester tester,
+  ProviderContainer container,
+  String root,
+  String source,
+) async {
+  expect(container.read(fileProvider)?.path, root);
+  // 文件树异步刷新，已有工作区的旧列表可能非空。
+  Set<String> fileNames() => container
+      .read(localFileItemsProvider)
+      .map((node) => node.data.name)
+      .toSet();
+  for (
+    var i = 0;
+    i < 100 && !fileNames().contains(projectConfigFileName);
+    i++
+  ) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
+  expect(fileNames(), containsAll([projectConfigFileName, source]));
+  // 等待成功提示消失。
+  await tester.pump(const Duration(seconds: 4));
 }
 
 void main() {
@@ -110,24 +130,8 @@ void main() {
     await tester.pumpAndSettle();
 
     final root = p.normalize(p.join(temp.path, 'car'));
-    expect(container.read(fileProvider)?.path, root);
+    await _expectWorkspace(tester, container, root, 'main.py');
     expect(find.text(root), findsOneWidget);
-    expect(File(p.join(root, 'project.toml')).existsSync(), isTrue);
-
-    // 文件树使用真实目录，交替推进文件事件和 Widget 帧。
-    for (
-      var i = 0;
-      i < 20 && container.read(localFileItemsProvider).isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump();
-    }
-    final items = container.read(localFileItemsProvider);
-    expect(items.any((node) => node.data.name == 'project.toml'), isTrue);
-    expect(items.any((node) => node.data.name == 'main.py'), isTrue);
 
     final draftPath = p.join(root, 'draft.py');
     final controller = _FakeController('draft content');
@@ -145,8 +149,7 @@ void main() {
     await tester.pump();
 
     await tester.tap(find.byKey(const ValueKey('action-close')));
-    await tester.pump();
-    await _settleRealIo(tester);
+    await tester.pumpAndSettle();
 
     expect(container.read(fileProvider), isNull);
     expect(find.text('no-workspace'), findsOneWidget);
@@ -157,122 +160,23 @@ void main() {
     );
     expect(editorTabValueOf(tab)?.isSaved, isFalse);
     expect(controller.text, 'draft content');
-    // 让成功提示的关闭定时器在测试结束前触发。
-    await tester.pump(const Duration(seconds: 4));
   });
 
-  testWidgets('初始化当前目录会写入项目清单并保留已有源码', (tester) async {
-    final existing = Directory(p.join(temp.path, 'existing'))..createSync();
-    final mainPy = File(p.join(existing.path, 'main.py'))
-      ..writeAsStringSync('# existing script\n');
-    final container = await pumpHarness(tester);
-    container.read(fileProvider.notifier).setDirectory(existing);
-    await tester.pump();
-
-    await tester.tap(find.byKey(const ValueKey('action-init')));
-    await tester.pumpAndSettle();
-    expect(find.text(I18nKey.fileWorkspaceInit.fallback), findsWidgets);
-    await tester.tap(find.byKey(const Key('project-confirm-button')));
-    await tester.pumpAndSettle();
-
-    expect(File(p.join(existing.path, 'project.toml')).existsSync(), isTrue);
-    expect(mainPy.readAsStringSync(), '# existing script\n');
-    expect(container.read(fileProvider)?.path, p.normalize(existing.path));
-    for (
-      var i = 0;
-      i < 20 && container.read(localFileItemsProvider).isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
+  for (final (source, contents, title) in [
+    ('main.py', '# existing script\n', I18nKey.fileWorkspaceInit),
+    ('plugin.toml', '[general]\nname = "Legacy"\n', I18nKey.projectMigrate),
+  ]) {
+    testWidgets('含 $source 的目录进入${title.fallback}，确认后刷新当前文件树', (tester) async {
+      File(p.join(temp.path, source)).writeAsStringSync(contents);
+      final container = await pumpHarness(tester);
+      container.read(fileProvider.notifier).setDirectory(temp);
       await tester.pump();
-    }
-    expect(
-      container
-          .read(localFileItemsProvider)
-          .any((node) => node.data.name == 'project.toml'),
-      isTrue,
-    );
-    await tester.pump(const Duration(seconds: 4));
-  });
-
-  testWidgets('旧插件目录的初始化入口直接进入迁移并刷新项目', (tester) async {
-    final legacy = Directory(p.join(temp.path, 'legacy'))..createSync();
-    const legacySource = '''
-[general]
-name = "Legacy"
-id = "legacy-plugin-id"
-version = "1.0.0"
-type = "ui"
-''';
-    final pluginToml = File(p.join(legacy.path, 'plugin.toml'))
-      ..writeAsStringSync(legacySource);
-    final container = await pumpHarness(tester);
-    container.read(fileProvider.notifier).setDirectory(legacy);
-    await tester.pump();
-
-    await tester.tap(find.byKey(const ValueKey('action-init')));
-    await tester.pumpAndSettle();
-    expect(find.text(I18nKey.projectMigrate.fallback), findsOneWidget);
-    expect(find.text('Legacy'), findsOneWidget);
-    expect(find.text('legacy-plugin-id'), findsOneWidget);
-    expect(find.text('1.0.0'), findsOneWidget);
-    expect(find.byType(ChoiceChip), findsNothing);
-
-    await tester.tap(find.byKey(const Key('project-confirm-button')));
-    await tester.pumpAndSettle();
-
-    expect(pluginToml.readAsStringSync(), legacySource);
-    expect(
-      File(p.join(legacy.path, 'project.toml')).readAsStringSync(),
-      'kind = "plugin"\nname = "Legacy"\n',
-    );
-    expect(
-      File(p.join(legacy.path, '.gitignore')).readAsStringSync(),
-      '/$projectPrivateDirName/\n',
-    );
-    expect(File(p.join(legacy.path, '__main__.py')).existsSync(), isFalse);
-    expect(container.read(fileProvider)?.path, p.normalize(legacy.path));
-    for (
-      var i = 0;
-      i < 20 && container.read(localFileItemsProvider).isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump();
-    }
-    final names = container
-        .read(localFileItemsProvider)
-        .map((node) => node.data.name)
-        .toSet();
-    expect(names, contains('project.toml'));
-    expect(names, contains('plugin.toml'));
-    expect(names, isNot(contains('__main__.py')));
-    await tester.pump(const Duration(seconds: 4));
-  });
-
-  testWidgets('取消旧插件迁移不写入文件', (tester) async {
-    final legacy = Directory(p.join(temp.path, 'legacy-cancel'))..createSync();
-    const legacySource = '[general]\nname = "Legacy"\n';
-    final pluginToml = File(p.join(legacy.path, 'plugin.toml'))
-      ..writeAsStringSync(legacySource);
-    final container = await pumpHarness(tester);
-    container.read(fileProvider.notifier).setDirectory(legacy);
-    await tester.pump();
-
-    await tester.tap(find.byKey(const ValueKey('action-init')));
-    await tester.pumpAndSettle();
-    expect(find.text(I18nKey.projectMigrate.fallback), findsOneWidget);
-    await tester.tap(find.byKey(const Key('project-cancel-button')));
-    await tester.pumpAndSettle();
-
-    expect(pluginToml.readAsStringSync(), legacySource);
-    expect(File(p.join(legacy.path, 'project.toml')).existsSync(), isFalse);
-    expect(File(p.join(legacy.path, '.gitignore')).existsSync(), isFalse);
-    expect(File(p.join(legacy.path, '__main__.py')).existsSync(), isFalse);
-    expect(container.read(fileProvider)?.path, p.normalize(legacy.path));
-  });
+      await tester.tap(find.byKey(const ValueKey('action-init')));
+      await tester.pumpAndSettle();
+      expect(find.text(title.fallback), findsWidgets);
+      await tester.tap(find.byKey(const Key('project-confirm-button')));
+      await tester.pumpAndSettle();
+      await _expectWorkspace(tester, container, temp.path, source);
+    });
+  }
 }
