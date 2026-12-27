@@ -121,7 +121,7 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
     ),
     PaletteEntry(
       id: 'builtin.project.initialize',
-      title: tr(I18nKey.fileWorkspaceInit),
+      title: tr(initializeProjectLabel(ref)),
       category: PaletteCategory.command,
       icon: Icons.edit_note_outlined,
       enabled: canInitialize,

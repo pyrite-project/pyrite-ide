@@ -31,6 +31,13 @@ bool canInitializeProject(WidgetRef ref) {
       (project.kind == ProjectKind.plain || project.legacyPlugin);
 }
 
+I18nKey initializeProjectLabel(WidgetRef ref) {
+  final project = ref.watch(projectProvider).asData?.value;
+  return project != null && project.error == null && project.legacyPlugin
+      ? I18nKey.projectMigrate
+      : I18nKey.fileWorkspaceInit;
+}
+
 Future<void> createProject(
   BuildContext context,
   WidgetRef ref, {
@@ -66,7 +73,11 @@ Future<void> createProject(
       .success(
         translateInContextWithReplacements(
           context,
-          initialize ? I18nKey.projectInitialized : I18nKey.projectCreated,
+          result.migration
+              ? I18nKey.projectMigrated
+              : initialize
+              ? I18nKey.projectInitialized
+              : I18nKey.projectCreated,
           {'path': result.rootPath},
         ),
       );

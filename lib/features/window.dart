@@ -614,7 +614,7 @@ class AppActionBar extends ConsumerWidget {
             ),
             buildMenuItemButton(
               context,
-              I18nKey.fileWorkspaceInit,
+              initializeProjectLabel(ref),
               canInitialize
                   ? () => createProject(context, ref, initialize: true)
                   : null,

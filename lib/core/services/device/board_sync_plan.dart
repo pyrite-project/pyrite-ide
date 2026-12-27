@@ -540,7 +540,9 @@ bool allowsSyncPath(String relative, ProjectContext? project) {
       isProjectPrivatePath(relative)) {
     return false;
   }
-  if (project == null || project.kind == ProjectKind.plain) return true;
+  if (project == null) return true;
+  if (!project.canSync) return false;
+  if (project.kind == ProjectKind.plain) return true;
   const controlFiles = {
     'project.toml',
     'plugin.toml',
@@ -548,8 +550,7 @@ bool allowsSyncPath(String relative, ProjectContext? project) {
     syncIgnoreFileName,
     '.git',
   };
-  return project.canSync &&
-      !relative.toLowerCase().split('/').any(controlFiles.contains);
+  return !relative.toLowerCase().split('/').any(controlFiles.contains);
 }
 
 /// Builds the whole plan from two snapshots.

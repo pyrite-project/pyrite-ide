@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:pyrite_ide/core/services/device/board_sync_plan.dart';
 import 'package:pyrite_ide/core/services/project/project_context.dart';
 import 'package:pyrite_ide/core/services/serial/device_run_directory.dart';
 
@@ -80,7 +81,15 @@ void main() {
     }
   });
 
-  test('不安全路径和无效清单不能降级为普通目录', () async {
+  test('无名称或空白名称均使用工作区目录名', () async {
+    for (final suffix in ['', '\nname="   "']) {
+      final project = await load('kind="plugin"$suffix');
+      expect(project.kind, ProjectKind.plugin);
+      expect(project.name, p.basename(dir.path));
+    }
+  });
+
+  test('不安全路径和无效清单按普通目录展示，但禁止同步和试跑', () async {
     for (final text in [
       'kind =',
       'kind=1\nkind=2',
@@ -106,6 +115,9 @@ void main() {
       "kind='mpy'\n[device]\nentry=1",
     ]) {
       final project = await load(text);
+      expect(project.kind, ProjectKind.plain, reason: text);
+      expect(project.name, p.basename(dir.path));
+      expect(allowsSyncPath('a.py', project), isFalse, reason: text);
       expect(project.error, isNotNull, reason: text);
       expect(project.canSync, isFalse, reason: text);
       expect(
@@ -133,7 +145,7 @@ void main() {
     }
   });
 
-  test('旧插件清单为目录或断链时不回退为普通目录', () async {
+  test('旧插件清单为目录或断链时不允许设备同步', () async {
     final pluginPath = p.join(dir.path, 'plugin.toml');
     final folder = await Directory(pluginPath).create();
     expect((await load()).canSync, isFalse);

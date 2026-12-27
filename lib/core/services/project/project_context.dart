@@ -20,7 +20,7 @@ class ProjectContext {
   });
 
   final String root;
-  final ProjectKind? kind;
+  final ProjectKind kind;
   final String name;
   final String? deviceRoot;
   final String? entry;
@@ -62,7 +62,7 @@ class ProjectContext {
     var legacy = false;
     ProjectContext invalid(String message) => ProjectContext(
       root: root,
-      kind: null,
+      kind: ProjectKind.plain,
       name: fallback,
       error: message,
       legacyPlugin: legacy,
@@ -97,43 +97,7 @@ class ProjectContext {
       if (type != FileSystemEntityType.file) {
         return invalid('project.toml 必须是普通文件');
       }
-      final data = TomlDocument.parse(await file.readAsString()).toMap();
-      final kind = switch (data['kind']) {
-        'mpy' => ProjectKind.mpy,
-        'plugin' => ProjectKind.plugin,
-        'exp' => ProjectKind.exp,
-        _ => null,
-      };
-      if (kind == null) return invalid('kind 必须是 mpy、plugin 或 exp');
-      final name = data['name'] ?? fallback;
-      if (name is! String || name.trim().isEmpty) {
-        return invalid('name 必须是非空字符串');
-      }
-      if (kind != ProjectKind.mpy) {
-        return ProjectContext(root: root, kind: kind, name: name.trim());
-      }
-      final device = data['device'] ?? const {};
-      if (device is! Map) return invalid('device 必须是配置表');
-      final folder = _relativePath(device['root'] ?? '.', allowRoot: true);
-      final entry = _relativePath(device['entry'] ?? 'main.py');
-      if (folder == null) return invalid('device.root 必须是工作区内的相对目录');
-      if (entry == null) return invalid('device.entry 必须是设备目录内的相对文件路径');
-      final source = p.normalize(p.join(root, folder));
-      if (!await Directory(source).exists() || !isUnlinkedChild(root, source)) {
-        return invalid('device.root 目录不存在或包含链接');
-      }
-      final script = p.join(source, entry);
-      if (!isUnlinkedChild(source, script) ||
-          await Directory(script).exists()) {
-        return invalid('device.entry 不是有效的设备文件路径');
-      }
-      return ProjectContext(
-        root: root,
-        kind: kind,
-        name: name.trim(),
-        deviceRoot: source,
-        entry: entry,
-      );
+      return await fromManifest(root, await file.readAsString());
     } on FileSystemException {
       return invalid('无法读取项目目录或 ${manifestName()}');
     } on TomlException {
@@ -141,6 +105,57 @@ class ProjectContext {
     } on FormatException {
       return invalid('${manifestName()} 格式错误，请检查 TOML 语法');
     }
+  }
+
+  /// 保存设置前也按实际打开项目的规则校验，避免写入无效的设备映射。
+  static Future<ProjectContext> fromManifest(
+    String root,
+    String sourceText,
+  ) async {
+    final fallback = p.basename(root);
+    ProjectContext invalid(String message) => ProjectContext(
+      root: root,
+      kind: ProjectKind.plain,
+      name: fallback,
+      error: message,
+    );
+    final data = TomlDocument.parse(sourceText).toMap();
+    final kind = switch (data['kind']) {
+      'mpy' => ProjectKind.mpy,
+      'plugin' => ProjectKind.plugin,
+      'exp' => ProjectKind.exp,
+      _ => null,
+    };
+    if (kind == null) return invalid('kind 必须是 mpy、plugin 或 exp');
+    final name = data['name'] ?? fallback;
+    if (name is! String) {
+      return invalid('name 必须是字符串');
+    }
+    final displayName = name.trim().isEmpty ? fallback : name.trim();
+    if (kind != ProjectKind.mpy) {
+      return ProjectContext(root: root, kind: kind, name: displayName);
+    }
+    final device = data['device'] ?? const {};
+    if (device is! Map) return invalid('device 必须是配置表');
+    final folder = _relativePath(device['root'] ?? '.', allowRoot: true);
+    final entry = _relativePath(device['entry'] ?? 'main.py');
+    if (folder == null) return invalid('device.root 必须是工作区内的相对目录');
+    if (entry == null) return invalid('device.entry 必须是设备目录内的相对文件路径');
+    final source = p.normalize(p.join(root, folder));
+    if (!await Directory(source).exists() || !isUnlinkedChild(root, source)) {
+      return invalid('device.root 目录不存在或包含链接');
+    }
+    final script = p.join(source, entry);
+    if (!isUnlinkedChild(source, script) || await Directory(script).exists()) {
+      return invalid('device.entry 不是有效的设备文件路径');
+    }
+    return ProjectContext(
+      root: root,
+      kind: kind,
+      name: displayName,
+      deviceRoot: source,
+      entry: entry,
+    );
   }
 }
 

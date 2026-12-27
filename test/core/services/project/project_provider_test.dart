@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
+import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/persistence/file/project_persistence.dart';
 import 'package:pyrite_ide/core/services/persistence/persistence_manager.dart';
 import 'package:pyrite_ide/core/services/project/project_context.dart';
@@ -40,6 +41,30 @@ void main() {
     );
     expect(ProjectPersistedData.fromJson(saved.toJson()).projectPath, isNull);
     expect(await container.read(projectProvider.future), isNull);
+  });
+
+  test('坏清单只提示一次，修复后复发可再次提示', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.read(projectIssueNotificationsProvider);
+    await manifest.writeAsString('kind=');
+    container.read(fileProvider.notifier).setDirectory(dir);
+    await container.read(projectProvider.future);
+    await container.pump();
+    final issue = container.read(ideMessageProvider).single;
+    expect(issue.type, IdeMessageType.error);
+    expect(issue.message, contains('普通文件夹'));
+    expect(issue.message, contains('project.toml'));
+    container.read(ideMessageProvider.notifier).dismiss(issue.id);
+    await container.refresh(projectProvider.future);
+    await container.pump();
+    expect(container.read(ideMessageProvider), isEmpty);
+    await manifest.writeAsString('kind="mpy"');
+    await container.refresh(projectProvider.future);
+    await manifest.writeAsString('kind=');
+    await container.refresh(projectProvider.future);
+    await container.pump();
+    expect(container.read(ideMessageProvider).single.message, issue.message);
   });
 
   test('外部替换损坏清单后能恢复', () async {

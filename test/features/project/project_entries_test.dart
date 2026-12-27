@@ -230,7 +230,7 @@ void main() {
     expect(find.byKey(const Key('project-creation-dialog')), findsNothing);
   }, skip: Platform.isMacOS);
 
-  testWidgets('旧插件目录在欢迎页、菜单与命令面板允许初始化', (tester) async {
+  testWidgets('旧插件目录在欢迎页、菜单与命令面板提供迁移', (tester) async {
     final temp = Directory.systemTemp.createTempSync('project_legacy_test_');
     addTearDown(() {
       if (temp.existsSync()) temp.deleteSync(recursive: true);
@@ -279,6 +279,10 @@ void main() {
       isTrue,
     );
 
+    expect(
+      entries.singleWhere((e) => e.id == 'builtin.project.initialize').title,
+      I18nKey.projectMigrate.fallback,
+    );
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
@@ -286,7 +290,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final initialize = find.text(I18nKey.fileWorkspaceInit.fallback);
+    final initialize = find.text(I18nKey.projectMigrate.fallback);
     await tester.ensureVisible(initialize);
     final initButton = tester.widget<OutlinedButton>(
       find.ancestor(
@@ -306,7 +310,7 @@ void main() {
     await tester.pumpAndSettle();
     final initItem = tester.widget<MenuItemButton>(
       find.ancestor(
-        of: find.text(I18nKey.fileWorkspaceInit.fallback),
+        of: find.text(I18nKey.projectMigrate.fallback),
         matching: find.byType(MenuItemButton),
       ),
     );

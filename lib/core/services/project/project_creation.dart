@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:pyrite_ide/core/services/persistence/plugin_persistence.dart';
+import 'package:pyrite_ide/core/services/project/plugin_details.dart';
 import 'package:pyrite_ide/core/services/project/private_path.dart';
 import 'package:pyrite_ide/core/services/project/project_context.dart';
 
@@ -64,6 +65,8 @@ class ProjectCreationPlan {
     required this.changes,
     required this.preserved,
     required this.blockers,
+    this.migration = false,
+    this.pluginManifestSource,
   });
 
   final String rootPath;
@@ -77,6 +80,12 @@ class ProjectCreationPlan {
   final List<String> preserved;
 
   final List<String> blockers;
+
+  /// 旧插件目录只补充项目清单，不写入插件模板与入口文件。
+  final bool migration;
+
+  /// 迁移时读取的原始 plugin.toml 内容，用于确认前复核未被替换。
+  final String? pluginManifestSource;
 
   bool get canApply => blockers.isEmpty;
 
@@ -96,7 +105,7 @@ class ProjectCreationException implements Exception {
   String toString() => message;
 }
 
-/// 只生成变更预览。保留现有模板文件，已有项目清单则阻止初始化。
+/// 规划项目目录与文件变更，已有项目清单或冲突路径会阻止初始化。
 ProjectCreationPlan planProjectCreation({
   required String rootPath,
   required ProjectKind kind,
@@ -134,9 +143,6 @@ ProjectCreationPlan planProjectCreation({
     blockers.add('项目路径必须是绝对路径：$rootPath');
   }
   if (isProjectPrivatePath(normalizedRoot)) blockers.add('不能在项目本地数据目录中创建项目');
-  if (kind == ProjectKind.exp) {
-    blockers.add('Exp 项目暂未开放');
-  }
   if (kind == ProjectKind.mpy &&
       deviceRoot != mpyDefaultDeviceRoot &&
       deviceRoot != mpySrcDeviceRoot) {
@@ -259,44 +265,19 @@ ProjectCreationPlan planProjectCreation({
       addFile(pluginEntryFileName, buildPluginMainPy());
       break;
     case ProjectKind.exp:
+      addFile(
+        projectConfigFileName,
+        buildProjectManifestToml(kind: kind, name: trimmedName),
+      );
       break;
   }
 
   if (kind == ProjectKind.mpy || kind == ProjectKind.plugin) {
-    final gitignorePath = absolute('.gitignore');
-    final gitignoreType = FileSystemEntity.typeSync(
-      gitignorePath,
-      followLinks: false,
+    _planGitIgnore(
+      normalizedRoot: normalizedRoot,
+      changes: changes,
+      blockers: blockers,
     );
-    if (gitignoreType == FileSystemEntityType.notFound) {
-      changes.add(
-        const ProjectChange.createFile(
-          '.gitignore',
-          '$projectPrivateIgnoreRule\n',
-        ),
-      );
-    } else if (gitignoreType == FileSystemEntityType.directory) {
-      blockers.add('.gitignore 已存在且不是文件');
-    } else if (gitignoreType == FileSystemEntityType.link) {
-      blockers.add('.gitignore 是符号链接，无法安全写入');
-    } else if (gitignoreType == FileSystemEntityType.file) {
-      try {
-        final existing = File(gitignorePath).readAsStringSync();
-        if (!gitIgnoreHasProjectPrivateRule(existing)) {
-          changes.add(
-            ProjectChange.appendFile(
-              '.gitignore',
-              previousContent: existing,
-              content: appendProjectPrivateIgnoreRule(existing),
-            ),
-          );
-        }
-      } catch (error) {
-        blockers.add('无法读取 .gitignore：$error');
-      }
-    } else {
-      blockers.add('.gitignore 已存在且不是普通文件');
-    }
   }
 
   return ProjectCreationPlan(
@@ -310,21 +291,200 @@ ProjectCreationPlan planProjectCreation({
   );
 }
 
-/// 确认时复核文件系统，只允许减少预览中的写入，不能额外创建或改写文件。
+/// 规划旧插件目录迁移：只补充 project.toml 与按需忽略规则，不改动 plugin.toml。
+ProjectCreationPlan planProjectMigration({
+  required String rootPath,
+  String? name,
+}) {
+  final rawRoot = rootPath.trim();
+  final normalizedRoot = rawRoot.isEmpty
+      ? ''
+      : p.normalize(p.absolute(rawRoot));
+  var resolvedName = name?.trim() ?? '';
+  final changes = <ProjectChange>[];
+  final preserved = <String>[];
+  final blockers = <String>[];
+
+  ProjectCreationPlan failed() => ProjectCreationPlan(
+    rootPath: normalizedRoot,
+    kind: ProjectKind.plugin,
+    name: resolvedName,
+    deviceRoot: null,
+    changes: const [],
+    preserved: const [],
+    blockers: List.unmodifiable(blockers),
+    migration: true,
+  );
+
+  if (rawRoot.isEmpty) {
+    blockers.add('项目路径不能为空');
+  } else if (!p.isAbsolute(rawRoot)) {
+    blockers.add('项目路径必须是绝对路径：$rootPath');
+  }
+  if (normalizedRoot.isNotEmpty && isProjectPrivatePath(normalizedRoot)) {
+    blockers.add('不能在项目本地数据目录中创建项目');
+  }
+  if (blockers.isNotEmpty) return failed();
+
+  final rawRootType = FileSystemEntity.typeSync(
+    normalizedRoot,
+    followLinks: false,
+  );
+  if (rawRootType == FileSystemEntityType.link) {
+    blockers.add('目标目录是符号链接，无法安全写入：$normalizedRoot');
+    return failed();
+  }
+  if (rawRootType == FileSystemEntityType.notFound) {
+    blockers.add('工作区目录不存在：$normalizedRoot');
+    return failed();
+  }
+  if (!Directory(normalizedRoot).existsSync()) {
+    blockers.add('目标路径已存在且不是文件夹：$normalizedRoot');
+    return failed();
+  }
+
+  String absolute(String relativePath) {
+    if (relativePath == '.') return normalizedRoot;
+    return p.normalize(p.joinAll([normalizedRoot, ...relativePath.split('/')]));
+  }
+
+  if (FileSystemEntity.typeSync(
+        absolute(projectConfigFileName),
+        followLinks: false,
+      ) !=
+      FileSystemEntityType.notFound) {
+    blockers.add('已存在 $projectConfigFileName，不会覆盖已有项目清单');
+    return failed();
+  }
+
+  final pluginPath = absolute(pluginManifestFileName);
+  final pluginType = FileSystemEntity.typeSync(pluginPath, followLinks: false);
+  if (pluginType == FileSystemEntityType.notFound) {
+    blockers.add('未找到 $pluginManifestFileName，无法迁移旧插件');
+    return failed();
+  } else if (pluginType == FileSystemEntityType.link) {
+    blockers.add('$pluginManifestFileName 是符号链接，无法安全迁移');
+    return failed();
+  } else if (pluginType != FileSystemEntityType.file) {
+    blockers.add('$pluginManifestFileName 必须是普通文件');
+    return failed();
+  }
+
+  String manifestName = '';
+  late final String manifestSource;
+  try {
+    manifestSource = File(pluginPath).readAsStringSync();
+    final details = PluginDetails.parse(manifestSource);
+    manifestName = details.name.trim();
+  } catch (error) {
+    blockers.add('无法读取或解析 $pluginManifestFileName：$error');
+    return failed();
+  }
+
+  if (name == null) {
+    resolvedName = manifestName.isEmpty
+        ? p.basename(normalizedRoot)
+        : manifestName;
+  }
+  if (resolvedName.isEmpty) {
+    blockers.add('项目名称不能为空');
+  } else if (resolvedName == '.' ||
+      resolvedName == '..' ||
+      RegExp(r'[:/\\\x00-\x1f]').hasMatch(resolvedName)) {
+    blockers.add('项目名称不能包含冒号、路径分隔符或控制字符');
+  }
+  if (blockers.isNotEmpty) return failed();
+
+  changes.add(
+    ProjectChange.createFile(
+      projectConfigFileName,
+      buildProjectManifestToml(kind: ProjectKind.plugin, name: resolvedName),
+    ),
+  );
+  preserved.add(pluginManifestFileName);
+  _planGitIgnore(
+    normalizedRoot: normalizedRoot,
+    changes: changes,
+    blockers: blockers,
+  );
+
+  return ProjectCreationPlan(
+    rootPath: normalizedRoot,
+    kind: ProjectKind.plugin,
+    name: resolvedName,
+    deviceRoot: null,
+    changes: List.unmodifiable(changes),
+    preserved: List.unmodifiable(preserved),
+    blockers: List.unmodifiable(blockers),
+    migration: true,
+    pluginManifestSource: manifestSource,
+  );
+}
+
+void _planGitIgnore({
+  required String normalizedRoot,
+  required List<ProjectChange> changes,
+  required List<String> blockers,
+}) {
+  final gitignorePath = p.normalize(p.join(normalizedRoot, '.gitignore'));
+  final gitignoreType = FileSystemEntity.typeSync(
+    gitignorePath,
+    followLinks: false,
+  );
+  if (gitignoreType == FileSystemEntityType.notFound) {
+    changes.add(
+      const ProjectChange.createFile(
+        '.gitignore',
+        '$projectPrivateIgnoreRule\n',
+      ),
+    );
+  } else if (gitignoreType == FileSystemEntityType.directory) {
+    blockers.add('.gitignore 已存在且不是文件');
+  } else if (gitignoreType == FileSystemEntityType.link) {
+    blockers.add('.gitignore 是符号链接，无法安全写入');
+  } else if (gitignoreType == FileSystemEntityType.file) {
+    try {
+      final existing = File(gitignorePath).readAsStringSync();
+      if (!gitIgnoreHasProjectPrivateRule(existing)) {
+        changes.add(
+          ProjectChange.appendFile(
+            '.gitignore',
+            previousContent: existing,
+            content: appendProjectPrivateIgnoreRule(existing),
+          ),
+        );
+      }
+    } catch (error) {
+      blockers.add('无法读取 .gitignore：$error');
+    }
+  } else {
+    blockers.add('.gitignore 已存在且不是普通文件');
+  }
+}
+
+/// 确认时复核文件系统，只允许减少计划中的写入，不能额外创建或改写文件。
 Future<ProjectCreationPlan> applyProjectCreation(
   ProjectCreationPlan plan,
 ) async {
   if (plan.blockers.isNotEmpty) {
     throw ProjectCreationException(plan.blockers.join('\n'));
   }
-  final fresh = planProjectCreation(
-    rootPath: plan.rootPath,
-    kind: plan.kind,
-    name: plan.name,
-    deviceRoot: plan.deviceRoot ?? mpyDefaultDeviceRoot,
-  );
+  final fresh = plan.migration
+      ? planProjectMigration(rootPath: plan.rootPath, name: plan.name)
+      : planProjectCreation(
+          rootPath: plan.rootPath,
+          kind: plan.kind,
+          name: plan.name,
+          deviceRoot: plan.deviceRoot ?? mpyDefaultDeviceRoot,
+        );
   if (!fresh.canApply) {
     throw ProjectCreationException(fresh.blockers.join('\n'));
+  }
+  if (plan.migration &&
+      fresh.pluginManifestSource != plan.pluginManifestSource) {
+    throw ProjectCreationException(
+      '确认前 $pluginManifestFileName 发生变化，请重新打开后再确认',
+    );
   }
   final plannedChanges = {
     for (final change in plan.changes)
@@ -334,25 +494,69 @@ Future<ProjectCreationPlan> applyProjectCreation(
     final key = '${change.kind.name}:${change.relativePath}';
     if (!plannedChanges.containsKey(key)) {
       throw ProjectCreationException(
-        '预览后 ${change.relativePath} 发生变化，不会未经确认地重建或改写，请重新预览后再确认',
+        '确认前 ${change.relativePath} 发生变化，不会未经确认地重建或改写，请重新打开后再确认',
       );
     }
   }
+  final createdFiles = <(String, String, bool)>[];
+  final createdDirs = <String>[];
+  void rollback() {
+    for (final (path, expected, written) in createdFiles.reversed) {
+      try {
+        if (FileSystemEntity.typeSync(path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        final file = File(path);
+        if (!written || file.readAsStringSync() == expected) {
+          file.deleteSync();
+        }
+      } catch (_) {}
+    }
+    for (final path in createdDirs.reversed) {
+      try {
+        if (FileSystemEntity.typeSync(path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
+        }
+        Directory(path).deleteSync();
+      } catch (_) {}
+    }
+  }
+
   for (final change in fresh.changes) {
     final targetPath = change.absolutePath(fresh.rootPath);
     try {
       switch (change.kind) {
         case ProjectChangeKind.createDirectory:
-          Directory(targetPath).createSync(recursive: true);
+          final directory = Directory(targetPath);
+          final existed = directory.existsSync();
+          directory.createSync(recursive: true);
+          if (!existed) createdDirs.add(targetPath);
         case ProjectChangeKind.createFile:
           final file = File(targetPath);
+          final content = change.content ?? '';
           file.parent.createSync(recursive: true);
           file.createSync(exclusive: true);
-          file.writeAsStringSync(change.content ?? '', flush: true);
+          createdFiles.add((targetPath, content, false));
+          file.writeAsStringSync(content, flush: true);
+          createdFiles[createdFiles.length - 1] = (targetPath, content, true);
         case ProjectChangeKind.appendFile:
-          _appendProjectPrivateIgnoreRule(File(targetPath));
+          if (FileSystemEntity.typeSync(targetPath, followLinks: false) !=
+              FileSystemEntityType.file) {
+            throw FileSystemException('目标已不是普通文件', targetPath);
+          }
+          final file = File(targetPath);
+          final previous = file.readAsStringSync();
+          final suffix = appendProjectPrivateIgnoreRule(
+            previous,
+          ).substring(previous.length);
+          if (suffix.isNotEmpty) {
+            file.writeAsStringSync(suffix, mode: FileMode.append, flush: true);
+          }
       }
     } on FileSystemException catch (error) {
+      rollback();
       throw ProjectCreationException(
         '无法写入 ${change.relativePath}：${error.message}',
       );
@@ -361,30 +565,23 @@ Future<ProjectCreationPlan> applyProjectCreation(
   return fresh;
 }
 
-void _appendProjectPrivateIgnoreRule(File file) {
-  final existing = file.readAsStringSync();
-  final suffix = appendProjectPrivateIgnoreRule(
-    existing,
-  ).substring(existing.length);
-  if (suffix.isNotEmpty) {
-    file.writeAsStringSync(suffix, mode: FileMode.append, flush: true);
-  }
-}
-
 String buildProjectManifestToml({
   required ProjectKind kind,
   required String name,
   String deviceRoot = mpyDefaultDeviceRoot,
 }) {
+  if (kind == ProjectKind.exp) {
+    return 'kind = ${tomlString(kind.name)}\n';
+  }
   final buffer = StringBuffer()
-    ..writeln('kind = ${_tomlString(kind.name)}')
-    ..writeln('name = ${_tomlString(name)}');
+    ..writeln('kind = ${tomlString(kind.name)}')
+    ..writeln('name = ${tomlString(name)}');
   if (kind == ProjectKind.mpy) {
     buffer
       ..writeln()
       ..writeln('[device]')
-      ..writeln('root = ${_tomlString(deviceRoot)}')
-      ..writeln('entry = ${_tomlString(mpyEntryFileName)}');
+      ..writeln('root = ${tomlString(deviceRoot)}')
+      ..writeln('entry = ${tomlString(mpyEntryFileName)}');
   }
   return buffer.toString();
 }
@@ -393,9 +590,9 @@ String buildPluginManifestToml({
   required String name,
   required String pluginId,
 }) {
-  final title = _tomlString(name);
-  final id = _tomlString(pluginId);
-  final viewId = _tomlString('$pluginId.main');
+  final title = tomlString(name);
+  final id = tomlString(pluginId);
+  final viewId = tomlString('$pluginId.main');
   return '''
 manifest_version = 2
 id = $id
@@ -403,7 +600,7 @@ name = $title
 version = "0.1.0"
 type = "ui"
 protocol_version = 1
-activation_events = [${_tomlString('onView:$pluginId.main')}]
+activation_events = [${tomlString('onView:$pluginId.main')}]
 permissions = ["ui.view"]
 platforms = ["windows", "linux", "macos", "android"]
 
@@ -481,7 +678,7 @@ String appendProjectPrivateIgnoreRule(String existing) {
   return buffer.toString();
 }
 
-String _tomlString(String value) {
+String tomlString(String value) {
   final buffer = StringBuffer('"');
   for (final rune in value.runes) {
     switch (rune) {

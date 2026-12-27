@@ -235,7 +235,7 @@ localFileTreeViewControllerProvider = Provider((ref) {
   // Rows inserted after the tree was built (a created file, a downloaded one,
   // an uploaded folder) have to land where the current sort mode expects them,
   // not at the end of the folder.
-  controller.sortComparator = (a, b) => compareFileTreeEntries(
+  controller.sortComparator = (a, b) => compareLocalFileTreeEntries(
     firstIsFolder: a.data is FolderItem,
     firstName: a.data.name,
     secondIsFolder: b.data is FolderItem,
