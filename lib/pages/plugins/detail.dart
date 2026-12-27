@@ -9,6 +9,7 @@ import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/sdk/activation_manager.dart';
 import 'package:pyrite_ide/core/sdk/contribution_registry.dart';
+import 'package:pyrite_ide/core/sdk/plugin_advisory_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_config_store.dart';
 import 'package:pyrite_ide/core/sdk/plugin_manager_provider.dart';
 import 'package:pyrite_ide/core/sdk/plugin_metrics.dart';
@@ -16,6 +17,9 @@ import 'package:pyrite_ide/core/sdk/plugin_resources.dart';
 import 'package:pyrite_ide/core/sdk/plugin_run_manager_provider.dart';
 import 'package:pyrite_ide/core/sdk/types.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/pages/plugins/moderation_banner.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_capability_labels.dart';
+import 'package:pyrite_ide/pages/plugins/plugin_meta_line.dart';
 import 'package:pyrite_ide/shared/dialog_form_fields.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -81,6 +85,9 @@ class PluginDetailPage extends ConsumerWidget {
     final isRunning = ref.watch(pluginRunManagerProvider)[plugin] != null;
     final activation = ref.watch(activationManagerProvider)[pluginId];
     final manifest = plugin.manifest;
+    final advisory = ref.watch(
+      pluginAdvisoryProvider.select((state) => state.flaggedFor(pluginId)),
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -103,6 +110,10 @@ class PluginDetailPage extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _PluginHeader(plugin: plugin, isRunning: isRunning),
+                if (advisory != null) ...[
+                  const SizedBox(height: 12),
+                  PluginModerationBanner(moderation: advisory.moderation),
+                ],
                 if (manifest == null) ...[
                   const SizedBox(height: 12),
                   const _InvalidManifestBanner(),
@@ -303,11 +314,18 @@ class _PluginHeader extends ConsumerWidget {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    Text(
-                      _publisherLine,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                    PluginMetaLine(
+                      items: [
+                        if (plugin.author.isNotEmpty)
+                          PluginMetaItem(
+                            icon: Icons.person_outline,
+                            text: plugin.author,
+                          ),
+                        PluginMetaItem(
+                          icon: Icons.sell_outlined,
+                          text: plugin.version,
+                        ),
+                      ],
                     ),
                     if (plugin.description.isNotEmpty) ...[
                       const SizedBox(height: 10),
@@ -330,15 +348,6 @@ class _PluginHeader extends ConsumerWidget {
         ],
       ),
     );
-  }
-
-  /// "author version": the publisher line an extension page leads with.
-  String get _publisherLine {
-    final parts = <String>[
-      if (plugin.author.isNotEmpty) plugin.author,
-      plugin.version,
-    ];
-    return parts.join(' | ');
   }
 
   Widget _statusBadge(BuildContext context, WidgetRef ref) {
@@ -500,7 +509,6 @@ class _PermissionsSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
     final declared = plugin.declaredPermissions;
     return SettingsSection(
       title: I18nKey.pluginsDetailPermissions,
@@ -509,15 +517,11 @@ class _PermissionsSection extends ConsumerWidget {
         _Surface(
           child: declared.isEmpty
               ? UseText(I18nKey.pluginsDetailPermissionsNone)
-              : Column(
-                  children: [
-                    for (final resource in declared.keys.toList()..sort())
-                      _InfoRow(
-                        label: Text(resource, style: _monoOf(theme)),
-                        value: (declared[resource]!.toList()..sort()).join(
-                          ', ',
-                        ),
-                      ),
+              : PluginPermissionList(
+                  permissions: [
+                    for (final MapEntry(key: resource, value: actions)
+                        in declared.entries)
+                      for (final action in actions) '$resource.$action',
                   ],
                 ),
         ),
