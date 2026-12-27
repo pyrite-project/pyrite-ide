@@ -33,7 +33,7 @@ id = "com.example.hello.greet"
 title = "Say Hello"
 ```
 
-把目录打包成 zip，把后缀改成 `.pyrix`，就能在「插件」页安装。v1 manifest 仍然能装，但新插件请用 v2。
+把运行所需的源码、资源和 `plugin.toml` 打包成 zip（清单位于包根目录，排除 `project.toml` 和 `.pyrite/`），把后缀改成 `.pyrix`，就能在「插件」页安装。v1 manifest 仍然能装，但新插件请用 v2。
 
 ## 2. 插件类型
 

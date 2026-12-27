@@ -10,6 +10,8 @@ import 'package:pyrite_ide/core/services/device/transfer_control.dart';
 import 'package:pyrite_ide/core/services/file/board_backend.dart';
 import 'package:pyrite_ide/core/services/file/file_ops.dart';
 import 'package:pyrite_ide/core/services/logging/app_log.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
+import 'package:pyrite_ide/core/services/project/project_context.dart';
 
 /// Builds a [SyncTreeSnapshot] from a local directory tree.
 ///
@@ -39,7 +41,10 @@ Future<SyncTreeSnapshot> scanLocalWorkspace(
       path.relative(entity.path, from: rootPath),
     );
     if (relative.isEmpty) continue;
-    if (_isIgnoredSyncPath(relative, ignoredDirectories)) continue;
+    if (isProjectPrivatePath(relative) ||
+        _isIgnoredSyncPath(relative, ignoredDirectories)) {
+      continue;
+    }
     if (files.length >= maxFiles) {
       // The snapshot must carry this: a path missing from a truncated scan
       // cannot be treated as absent locally, or the next sync would download
@@ -149,15 +154,26 @@ Future<BoardSyncPlan> buildWorkspaceSyncPlan({
   required BoardFileOps ops,
   required String localRoot,
   String boardRoot = '/',
+  ProjectContext? project,
   SyncTimestampPolicy policy = SyncTimestampPolicy.sizeAndMtime,
   I18nTranslate? translate,
 }) async {
-  final local = await scanLocalWorkspace(localRoot);
+  if (project != null &&
+      (!project.canSync || !path.equals(project.root, localRoot))) {
+    throw StateError('当前项目不支持设备同步');
+  }
+  final source = project?.syncRoot ?? localRoot;
+  final target = project?.kind == ProjectKind.mpy ? '/' : boardRoot;
+  if (!isSafeLocalTransferPath(source) || isProjectPrivatePath(target)) {
+    throw StateError('不能同步项目本地数据目录');
+  }
+  final local = await scanLocalWorkspace(source);
   final ignore = await loadSyncIgnoreRules(localRoot);
-  final board = await scanBoardWorkspace(ops, boardRoot: boardRoot);
+  final board = await scanBoardWorkspace(ops, boardRoot: target);
   return buildSyncPlan(
     local: local,
     board: board,
+    project: project,
     policy: policy,
     ignore: ignore,
     translate: translate,
@@ -256,12 +272,36 @@ class BoardSyncExecutor {
     Set<String>? selectedPaths,
     bool overwrite = true,
   }) async {
+    final project = plan.project;
+    if (project != null &&
+        (!path.equals(localRoot, project.syncRoot) ||
+            !project.sameMapping(
+              await ProjectContext.load(Directory(project.root)),
+            ))) {
+      return BoardSyncExecutionResult(
+        uploaded: 0,
+        downloaded: 0,
+        skipped: 0,
+        failed: const [],
+        cancelled: false,
+        error: StateError('项目映射已更改，请重新预览同步'),
+      );
+    }
+    bool permitted(String relative) =>
+        allowsSyncPath(relative, project) &&
+        !isProjectPrivatePath(plan.boardRoot) &&
+        !isProjectPrivatePath(localRoot) &&
+        isUnlinkedChild(
+          project?.root ?? localRoot,
+          path.join(localRoot, relative),
+        );
     final selected = selectedPaths;
     final entries = plan.actionable
         .where((entry) {
           if (selected != null && !selected.contains(entry.relativePath)) {
             return false;
           }
+          if (!permitted(entry.relativePath)) return false;
           // Defence in depth: a truncated local scan cannot prove a board-only
           // path is absent locally, so never let a stale plan download over
           // it. The preview already marks these rows unselectable.
@@ -291,7 +331,7 @@ class BoardSyncExecutor {
     final token = cancel ?? progress.beginCancelToken();
     final boardChecksums = token.isCancelled
         ? const <String, int>{}
-        : await _boardChecksumsFor(entries);
+        : await _boardChecksumsFor(entries, plan.boardRoot);
 
     var uploaded = 0;
     var downloaded = 0;
@@ -310,7 +350,9 @@ class BoardSyncExecutor {
       final boardDirectories = boardDirectoriesForUploads(entries).toList()
         ..sort((a, b) => a.split('/').length.compareTo(b.split('/').length));
       for (final directory in boardDirectories) {
-        final target = ops.normalizeBoardPath('/$directory');
+        final target = ops.normalizeBoardPath(
+          path.posix.join(plan.boardRoot, directory),
+        );
         try {
           await ops.createFolder(target);
         } catch (error) {
@@ -333,6 +375,7 @@ class BoardSyncExecutor {
         }
         final entry = entries[index];
         try {
+          if (!permitted(entry.relativePath)) throw StateError('同步路径已更改');
           // The relative path on the download side comes from the board's own
           // listing, i.e. from outside this process. `normalizeSyncRelativePath`
           // keeps a leading `..`, so without this check a board that reports
@@ -350,12 +393,19 @@ class BoardSyncExecutor {
             case BoardSyncAction.uploadChanged:
               final localFile = File(path.join(localRoot, entry.relativePath));
               final bytes = await localFile.readAsBytes();
-              if (_boardCopyMatches(boardChecksums, entry, bytes)) {
+              if (_boardCopyMatches(
+                boardChecksums,
+                plan.boardRoot,
+                entry,
+                bytes,
+              )) {
                 skipped++;
                 continue;
               }
               await ops.writeFileBytesWithProgress(
-                ops.normalizeBoardPath('/${entry.relativePath}'),
+                ops.normalizeBoardPath(
+                  path.posix.join(plan.boardRoot, entry.relativePath),
+                ),
                 bytes,
                 currentFile: entry.relativePath,
                 index: index + 1,
@@ -365,7 +415,7 @@ class BoardSyncExecutor {
             case BoardSyncAction.downloadNew:
             case BoardSyncAction.downloadChanged:
               final boardPath = ops.normalizeBoardPath(
-                '/${entry.relativePath}',
+                path.posix.join(plan.boardRoot, entry.relativePath),
               );
               final boardChecksum = boardChecksums[boardPath];
               if (boardChecksum != null) {
@@ -384,7 +434,9 @@ class BoardSyncExecutor {
                 totalFiles: entries.length,
               );
               final localFile = File(path.join(localRoot, entry.relativePath));
+              if (!permitted(entry.relativePath)) throw StateError('下载路径已更改');
               await localFile.parent.create(recursive: true);
+              if (!permitted(entry.relativePath)) throw StateError('下载路径已更改');
               await localFile.writeAsBytes(bytes);
               downloaded++;
             case BoardSyncAction.unchanged:
@@ -449,6 +501,7 @@ class BoardSyncExecutor {
   /// `binascii.crc32`, listing failure, ...) simply disables the skip.
   Future<Map<String, int>> _boardChecksumsFor(
     List<BoardSyncEntry> entries,
+    String boardRoot,
   ) async {
     final candidates = <String>{};
     for (final entry in entries) {
@@ -460,7 +513,9 @@ class BoardSyncExecutor {
       final localSize = entry.local?.size;
       final boardSize = entry.board?.size;
       if (localSize == null || localSize != boardSize) continue;
-      candidates.add(ops.normalizeBoardPath('/${entry.relativePath}'));
+      candidates.add(
+        ops.normalizeBoardPath(path.posix.join(boardRoot, entry.relativePath)),
+      );
     }
     return ops.boardFileHashes(candidates);
   }
@@ -471,11 +526,14 @@ class BoardSyncExecutor {
   /// match here means "same length and same CRC-32".
   bool _boardCopyMatches(
     Map<String, int> boardChecksums,
+    String boardRoot,
     BoardSyncEntry entry,
     List<int> bytes,
   ) {
     final boardChecksum =
-        boardChecksums[ops.normalizeBoardPath('/${entry.relativePath}')];
+        boardChecksums[ops.normalizeBoardPath(
+          path.posix.join(boardRoot, entry.relativePath),
+        )];
     return boardChecksum != null && boardChecksum == crc32OfBytes(bytes);
   }
 }

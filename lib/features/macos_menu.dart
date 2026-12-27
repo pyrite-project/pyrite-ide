@@ -18,6 +18,7 @@ import 'package:pyrite_ide/features/command_palette/command_palette.dart';
 import 'package:pyrite_ide/features/command_palette/editor_palette_hooks.dart';
 import 'package:pyrite_ide/features/command_palette/palette_entry.dart';
 import 'package:pyrite_ide/features/function_page/console_tabs.dart';
+import 'package:pyrite_ide/features/project/project_actions.dart';
 
 class MacOSMenu extends ConsumerWidget {
   const MacOSMenu({super.key, required this.app});
@@ -26,10 +27,25 @@ class MacOSMenu extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return PlatformMenuBar(menus: _build(context, ref), child: app);
+    final hasWorkspace = ref.watch(fileProvider) != null;
+    final canInitialize = canInitializeProject(ref);
+    return PlatformMenuBar(
+      menus: _build(
+        context,
+        ref,
+        hasWorkspace: hasWorkspace,
+        canInitialize: canInitialize,
+      ),
+      child: app,
+    );
   }
 
-  List<PlatformMenuItem> _build(BuildContext context, WidgetRef ref) {
+  List<PlatformMenuItem> _build(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool hasWorkspace,
+    required bool canInitialize,
+  }) {
     String t(I18nKey key) => translateForWidget(ref, key);
 
     // The menu bar sits above the MaterialApp, so its own context cannot push
@@ -99,6 +115,29 @@ class MacOSMenu extends ConsumerWidget {
                 label: t(I18nKey.menuOpenFolder),
                 onSelected: () =>
                     ref.read(localFileItemsProvider.notifier).openFolder(),
+              ),
+              PlatformMenuItem(
+                label: t(I18nKey.fileWorkspaceNew),
+                shortcut: const SingleActivator(
+                  LogicalKeyboardKey.keyN,
+                  meta: true,
+                  shift: true,
+                ),
+                onSelected: () =>
+                    runEditor((editor) => createProject(editor, ref)),
+              ),
+              PlatformMenuItem(
+                label: t(I18nKey.fileWorkspaceInit),
+                onSelected: canInitialize
+                    ? () => runEditor(
+                        (editor) =>
+                            createProject(editor, ref, initialize: true),
+                      )
+                    : null,
+              ),
+              PlatformMenuItem(
+                label: t(I18nKey.fileWorkspaceClose),
+                onSelected: hasWorkspace ? () => closeProject(ref) : null,
               ),
               PlatformMenuItem(
                 label: t(I18nKey.menuSaveCurrentFile),

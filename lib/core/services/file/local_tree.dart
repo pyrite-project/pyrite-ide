@@ -75,10 +75,14 @@ class LocalFileItemsNotifier
 
   Future<List<TreeNode<FileSystemItem>>> _reloadFromDisk() async {
     try {
+      final workspace = ref.read(fileProvider);
       final items = await local.buildFileListItems(
         await ref.read(fileProvider.notifier).getFileList(),
         sortMode: ref.read(fileSortModeProvider),
       );
+      if (!mounted || !identical(workspace, ref.read(fileProvider))) {
+        return const <TreeNode<FileSystemItem>>[];
+      }
       state = items;
       await ref.read(localFileTreeViewControllerProvider).replaceRoots(items);
       return items;

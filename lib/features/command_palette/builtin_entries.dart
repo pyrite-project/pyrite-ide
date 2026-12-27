@@ -14,6 +14,7 @@ import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/function_page.dart';
 import 'package:pyrite_ide/core/services/search/project_file_index.dart';
 import 'package:pyrite_ide/features/command_palette/palette_entry.dart';
+import 'package:pyrite_ide/features/project/project_actions.dart';
 import 'package:pyrite_ide/shared/tabbed_view/unsaved_tab_guard.dart';
 import 'package:responsive_framework/responsive_framework.dart';
 
@@ -50,6 +51,8 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
 
   final group = ref.watch(activeEditorControllerProvider);
   final layout = ref.watch(editorLayoutProvider);
+  final hasWorkspace = ref.watch(fileProvider) != null;
+  final canInitialize = canInitializeProject(ref);
   final selectedTab = group.selectedTab;
   final canSplit =
       selectedTab != null &&
@@ -105,6 +108,37 @@ List<PaletteEntry> buildBuiltinPaletteEntries(
       icon: Icons.folder_open_outlined,
       onSelect: (context, ref) async {
         ref.read(localFileItemsProvider.notifier).openFolder();
+      },
+    ),
+    PaletteEntry(
+      id: 'builtin.project.new',
+      title: tr(I18nKey.fileWorkspaceNew),
+      category: PaletteCategory.command,
+      icon: Icons.create_new_folder_outlined,
+      onSelect: (context, ref) async {
+        await createProject(context, ref);
+      },
+    ),
+    PaletteEntry(
+      id: 'builtin.project.initialize',
+      title: tr(I18nKey.fileWorkspaceInit),
+      category: PaletteCategory.command,
+      icon: Icons.edit_note_outlined,
+      enabled: canInitialize,
+      subtitle: canInitialize ? null : tr(I18nKey.paletteDisabled),
+      onSelect: (context, ref) async {
+        await createProject(context, ref, initialize: true);
+      },
+    ),
+    PaletteEntry(
+      id: 'builtin.project.close',
+      title: tr(I18nKey.fileWorkspaceClose),
+      category: PaletteCategory.command,
+      icon: Icons.folder_off_outlined,
+      enabled: hasWorkspace,
+      subtitle: hasWorkspace ? null : tr(I18nKey.paletteDisabled),
+      onSelect: (context, ref) async {
+        closeProject(ref);
       },
     ),
     PaletteEntry(

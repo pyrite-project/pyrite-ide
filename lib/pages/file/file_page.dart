@@ -24,9 +24,13 @@ import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_backend.dart' as local;
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
+import 'package:pyrite_ide/core/services/project/project_context.dart';
+import 'package:pyrite_ide/core/services/project/project_provider.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
 import 'package:pyrite_ide/core/services/serial/device_executor.dart';
 import 'package:pyrite_ide/core/utils/display_path.dart';
+import 'package:pyrite_ide/features/project/project_actions.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
 import 'package:pyrite_ide/shared/pyrite_context_menu.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -1152,11 +1156,16 @@ class ProjectFiles extends ConsumerWidget {
           }),
           callback: () async {
             try {
+              if (!isSafeLocalTransferPath(node.id) ||
+                  isProjectPrivatePath(boardFileTarget!.id)) {
+                showIdeError(context, tr(I18nKey.fileWorkspacePrivate));
+                return;
+              }
               final bytes = await File(node.id).readAsBytes();
               await ref
                   .read(boardProvider)
                   .ops
-                  .writeFileBytes(boardFileTarget!.id, bytes);
+                  .writeFileBytes(boardFileTarget.id, bytes);
               ref
                   .read(tabbedViewControllerProvider.notifier)
                   .warnOpenFilesOverwritten(
@@ -1348,11 +1357,21 @@ class ProjectFiles extends ConsumerWidget {
           }),
           callback: () async {
             try {
+              if (isProjectPrivatePath(node.id)) {
+                showIdeError(context, tr(I18nKey.fileWorkspacePrivate));
+                return;
+              }
               final bytes = await ref
                   .read(boardProvider)
                   .ops
                   .getFileBytes(node.id);
-              await File(localFileTarget!.id).writeAsBytes(bytes);
+              if (!isSafeLocalTransferPath(localFileTarget!.id)) {
+                if (context.mounted) {
+                  showIdeError(context, tr(I18nKey.fileWorkspacePrivate));
+                }
+                return;
+              }
+              await File(localFileTarget.id).writeAsBytes(bytes);
               ref
                   .read(tabbedViewControllerProvider.notifier)
                   .warnOpenFilesOverwritten(
@@ -1398,6 +1417,7 @@ class ProjectFiles extends ConsumerWidget {
     WidgetRef ref,
     Directory localWorkspace,
   ) {
+    final canSync = ref.watch(projectProvider).asData?.value?.canSync ?? false;
     final selectionMode = ref.watch(localFileSelectionModeProvider);
     final controller = ref.watch(localFileTreeViewControllerProvider);
     final isConnected = ref.watch(deviceConnectedProvider);
@@ -1565,7 +1585,7 @@ class ProjectFiles extends ConsumerWidget {
                       I18nKey.fileSyncToDeviceTooltip,
                     ),
                     child: IconButton(
-                      onPressed: isConnected
+                      onPressed: isConnected && canSync
                           ? () => _openBoardSyncPreview(context, ref)
                           : null,
                       icon: const Icon(Icons.sync_alt),
@@ -1577,9 +1597,12 @@ class ProjectFiles extends ConsumerWidget {
                       I18nKey.fileActionRefreshLocal,
                     ),
                     child: IconButton(
-                      onPressed: () => ref
-                          .read(localFileItemsProvider.notifier)
-                          .buildRootFileListItems(),
+                      onPressed: () {
+                        ref.invalidate(projectProvider);
+                        ref
+                            .read(localFileItemsProvider.notifier)
+                            .requestReload();
+                      },
                       icon: const Icon(Icons.refresh),
                     ),
                   ),
@@ -1781,7 +1804,7 @@ class ProjectFiles extends ConsumerWidget {
       return Column(
         children: [
           buildLocalHeader(context, ref, localWorkspace),
-          // buildLocalActionStrip(context, ref),
+          if (!selectionMode) const _WorkspaceActions(),
           Expanded(
             child: SuperTreeView<FileSystemItem>(
               logic: TreeViewConfig(
@@ -1895,6 +1918,11 @@ class ProjectFiles extends ConsumerWidget {
         title: I18nKey.fileEmptyLocalTitle,
         message: I18nKey.fileEmptyLocalMessage,
         actionLabel: I18nKey.fileEmptyLocalAction,
+        secondaryAction: TextButton.icon(
+          onPressed: () => createProject(context, ref),
+          icon: const Icon(Icons.create_new_folder_outlined),
+          label: Text(translateForWidget(ref, I18nKey.fileWorkspaceNew)),
+        ),
         onAction: () => ref.read(localFileItemsProvider.notifier).openFolder(),
       );
     }
@@ -1982,8 +2010,26 @@ class ProjectFiles extends ConsumerWidget {
       return;
     }
 
+    final project = ref.read(projectProvider).asData?.value;
+    if (project == null || !project.canSync) return;
+    final device = ref.read(activeDeviceLabelProvider);
     final boardOps = ref.read(boardProvider).ops;
     final boardRoot = ref.read(boardProvider).getFocusFolderNode()?.id ?? '/';
+    bool stillCurrent() {
+      if (!context.mounted) return false;
+      if (identical(localWorkspace, ref.read(fileProvider)) &&
+          device == ref.read(activeDeviceLabelProvider) &&
+          ref.read(projectProvider).asData?.value?.sameMapping(project) ==
+              true) {
+        return true;
+      }
+      showIdeError(
+        context,
+        translateForWidget(ref, I18nKey.fileWorkspaceChanged),
+      );
+      return false;
+    }
+
     // The plan walks the board synchronously with the progress UI; reading the
     // locale through the container keeps the note text out of widget rebuilds.
     String translateSync(
@@ -1996,6 +2042,7 @@ class ProjectFiles extends ConsumerWidget {
       plan = await buildWorkspaceSyncPlan(
         ops: boardOps,
         localRoot: localWorkspace.path,
+        project: project,
         boardRoot: boardRoot,
         translate: translateSync,
       );
@@ -2023,7 +2070,7 @@ class ProjectFiles extends ConsumerWidget {
       return;
     }
 
-    if (!context.mounted) return;
+    if (!context.mounted || !stillCurrent()) return;
     if (!plan.hasWork) {
       showEditorMessage(
         context,
@@ -2040,9 +2087,12 @@ class ProjectFiles extends ConsumerWidget {
     final result = await showBoardSyncPreviewDialog(
       context,
       plan: plan,
-      localRoot: localWorkspace.path,
+      localRoot: project.syncRoot,
     );
-    if (result == null || result.selectedPaths.isEmpty || !context.mounted) {
+    if (result == null ||
+        result.selectedPaths.isEmpty ||
+        !context.mounted ||
+        !stillCurrent()) {
       return;
     }
 
@@ -2063,7 +2113,7 @@ class ProjectFiles extends ConsumerWidget {
     // the progress bar's cancel button cancels exactly the token being polled.
     final outcome = await executor.execute(
       plan: filtered,
-      localRoot: localWorkspace.path,
+      localRoot: project.syncRoot,
       selectedPaths: result.selectedPaths,
     );
 
@@ -2114,6 +2164,7 @@ class ProjectFiles extends ConsumerWidget {
       ],
       localRoot: plan.localRoot,
       boardRoot: plan.boardRoot,
+      project: plan.project,
       truncated: plan.truncated,
     );
   }
@@ -2139,6 +2190,7 @@ class ProjectFiles extends ConsumerWidget {
       ],
       localRoot: plan.localRoot,
       boardRoot: plan.boardRoot,
+      project: plan.project,
       truncated: plan.truncated,
     );
   }
@@ -2270,5 +2322,96 @@ class ProjectFiles extends ConsumerWidget {
         onAction: () => context.go("/tools"),
       );
     }
+  }
+}
+
+enum _WorkspaceAction { create, initialize, close, open, manifest }
+
+class _WorkspaceActions extends ConsumerWidget {
+  const _WorkspaceActions();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(projectProvider);
+    final project = state.asData?.value;
+    String tr(I18nKey key) => translateForWidget(ref, key);
+    final label = switch (project?.kind) {
+      ProjectKind.plain => tr(I18nKey.fileWorkspacePlain),
+      ProjectKind.mpy => 'MPy · ${project!.name} · ${project.deviceFolder} → /',
+      ProjectKind.plugin => 'Plugin · ${project!.name}',
+      ProjectKind.exp => tr(I18nKey.fileWorkspaceExp),
+      null => state.isLoading ? '…' : tr(I18nKey.fileWorkspaceInvalid),
+    };
+    final error = project?.error;
+    final canInitialize = canInitializeProject(ref);
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 12, end: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: error ?? label,
+              child: Text(
+                error ?? label,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: error == null
+                      ? null
+                      : Theme.of(context).colorScheme.error,
+                ),
+                maxLines: error == null ? 1 : 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          PopupMenuButton<_WorkspaceAction>(
+            tooltip: tr(I18nKey.fileWorkspaceMenu),
+            iconSize: 18,
+            padding: EdgeInsets.zero,
+            onSelected: (action) {
+              switch (action) {
+                case _WorkspaceAction.create:
+                  createProject(context, ref);
+                case _WorkspaceAction.initialize:
+                  createProject(context, ref, initialize: true);
+                case _WorkspaceAction.close:
+                  closeProject(ref);
+                case _WorkspaceAction.open:
+                  ref.read(localFileItemsProvider.notifier).openFolder();
+                case _WorkspaceAction.manifest:
+                  if (project != null &&
+                      FileSystemEntity.typeSync(
+                            project.manifestPath,
+                            followLinks: false,
+                          ) ==
+                          FileSystemEntityType.file &&
+                      identical(
+                        ref.read(projectProvider).asData?.value,
+                        project,
+                      )) {
+                    ref
+                        .read(tabbedViewControllerProvider.notifier)
+                        .openFile(context, file: File(project.manifestPath));
+                  }
+              }
+            },
+            itemBuilder: (_) => [
+              if (project != null && project.kind != ProjectKind.plain)
+                PopupMenuItem(
+                  value: _WorkspaceAction.manifest,
+                  child: Text(path.basename(project.manifestPath)),
+                ),
+              for (final item in {
+                _WorkspaceAction.create: I18nKey.fileWorkspaceNew,
+                _WorkspaceAction.open: I18nKey.menuOpenFolder,
+                if (canInitialize)
+                  _WorkspaceAction.initialize: I18nKey.fileWorkspaceInit,
+                _WorkspaceAction.close: I18nKey.fileWorkspaceClose,
+              }.entries)
+                PopupMenuItem(value: item.key, child: Text(tr(item.value))),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
