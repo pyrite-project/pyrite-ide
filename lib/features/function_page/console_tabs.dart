@@ -97,7 +97,11 @@ TabData _consoleTab(ConsoleTabId id, String label) {
     text: label,
     content: content,
     leading: (context, status) => Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: EdgeInsetsGeometry.directional(
+            end: 10,
+            top: 5,
+            bottom: 5,
+          ),
       child: Icon(icon, size: 16, color: Theme.of(context).colorScheme.primary),
     ),
   );

@@ -11,11 +11,11 @@ TabbedViewThemeData buildTabStripTheme(BuildContext context) {
   return TabbedViewThemeData.underline(
     colorSet: MaterialColor(scheme.primary.toARGB32(), <int, Color>{
       50: scheme.surface,
-      400: scheme.secondaryContainer,
+      400: scheme.outline.withValues(alpha: 0.2),
       500: scheme.surface,
       700: scheme.secondary,
       900: scheme.onSecondaryContainer,
     }),
-    underlineColorSet: MaterialColor(scheme.primary.toARGB32(), <int, Color>{}),
+    underlineColorSet: MaterialColor(scheme.primary.withValues(alpha: 0.2).toARGB32(), <int, Color>{}),
   );
 }
