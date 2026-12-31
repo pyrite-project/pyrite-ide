@@ -1,26 +1,11 @@
-/// Ordering shared by the local and board file trees.
-///
-/// Both trees are built from whatever order the backing store reports --
-/// `Directory.list` and the board's `os.listdir` alike -- which is neither
-/// sorted nor stable across platforms. A file explorer is expected to follow
-/// one consistent order, so the two builders apply this one comparator
-/// instead of each inventing its own.
+/// `Directory.list` 和板端 `os.listdir` 都不保证顺序。
+/// 文件树初次加载和增量更新时使用相同的排序规则。
 library;
 
 import 'package:path/path.dart' as path;
 import 'package:pyrite_ide/core/models/settings.dart';
 
-/// Compares two sibling entries according to [mode].
-///
-/// [FileSortMode.byName] is a plain case-insensitive name sort over
-/// everything, folders interleaved with files exactly like the raw listing a
-/// file manager shows in name order. Forcing folders to the top here instead
-/// would group the list by kind in both modes and make the two settings look
-/// identical.
-///
-/// [FileSortMode.byType] groups by kind: folders as their own kind first,
-/// then files grouped by extension, alphabetical within each group -- what a
-/// file manager's type order shows.
+/// 板端按名称时混排文件夹与文件；按类型时文件夹优先，文件按扩展名分组。
 int compareFileTreeEntries({
   required bool firstIsFolder,
   required String firstName,
@@ -38,6 +23,24 @@ int compareFileTreeEntries({
       if (byType != 0) return byType;
       return _compareNames(firstName, secondName);
   }
+}
+
+/// 本地每一级都先列文件夹，组内再按用户选择的 [mode] 排序。
+int compareLocalFileTreeEntries({
+  required bool firstIsFolder,
+  required String firstName,
+  required bool secondIsFolder,
+  required String secondName,
+  FileSortMode mode = FileSortMode.byName,
+}) {
+  if (firstIsFolder != secondIsFolder) return firstIsFolder ? -1 : 1;
+  return compareFileTreeEntries(
+    firstIsFolder: firstIsFolder,
+    firstName: firstName,
+    secondIsFolder: secondIsFolder,
+    secondName: secondName,
+    mode: mode,
+  );
 }
 
 /// Names compare case-insensitively first so `Apple` and `apple` sit next to

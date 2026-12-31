@@ -547,6 +547,9 @@ class PluginManifestValidator {
   final Set<String> supportedIcons;
   final Set<String> contextKeys;
 
+  static bool isValidPluginId(String id) =>
+      _pluginIdPattern.hasMatch(id) && !_windowsReservedPluginId.hasMatch(id);
+
   void validate(PluginManifestV2 manifest) {
     if (manifest.manifestVersion != 2) {
       throw PluginManifestException(
@@ -554,8 +557,7 @@ class PluginManifestValidator {
         'Unsupported manifest version: ${manifest.manifestVersion}',
       );
     }
-    if (!_pluginIdPattern.hasMatch(manifest.id) ||
-        _windowsReservedPluginId.hasMatch(manifest.id)) {
+    if (!isValidPluginId(manifest.id)) {
       throw PluginManifestException(
         PluginManifestErrorCode.invalidPluginId,
         'Invalid plugin ID: ${manifest.id}',

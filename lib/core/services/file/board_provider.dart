@@ -16,6 +16,7 @@ import 'package:pyrite_ide/core/services/file/board_tree.dart';
 import 'package:pyrite_ide/core/services/file/file_ops.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
 import 'package:pyrite_ide/core/services/settings.dart';
 import 'package:pyrite_ide/core/utils/display_path.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -106,6 +107,7 @@ class BoardNotifier {
     String targetFolder,
   ) async {
     final normalizedTargetFolder = ops.normalizeBoardPath(targetFolder);
+    if (isProjectPrivatePath(normalizedTargetFolder)) return;
     final movableNodes = nodes
         .where(
           (node) =>
@@ -141,7 +143,17 @@ class BoardNotifier {
                 normalizedTargetFolder,
                 BoardFileOps.boardPath.basename(sourcePath),
               );
+        if (isProjectPrivatePath(sourcePath) ||
+            isProjectPrivatePath(targetPath)) {
+          skipped++;
+          continue;
+        }
         if (sourcePath == targetPath) {
+          skipped++;
+          continue;
+        }
+        if (node.data is FolderItem &&
+            await ops.boardPathContainsProjectPrivate(sourcePath)) {
           skipped++;
           continue;
         }
@@ -205,6 +217,10 @@ class BoardNotifier {
               break;
             case FileConflictAction.overwrite:
               break;
+          }
+          if (await ops.boardPathContainsProjectPrivate(targetPath)) {
+            skipped++;
+            continue;
           }
           await ops.deleteBoardPathAny(targetPath);
         }
@@ -282,12 +298,15 @@ class BoardNotifier {
       );
       return;
     }
-    showDeviceRequestPending(context, ref);
-
     final localFolderTarget =
         localFolderPath ??
         ref.read(fileProvider.notifier).getFocusFolderNode()?.id;
     final targetFolder = localFolderTarget ?? localWorkspace.path;
+    if (!isSafeLocalTransferPath(targetFolder)) {
+      return;
+    }
+    showDeviceRequestPending(context, ref);
+
     final progressNotifier = ref.read(fileTransferProgressProvider.notifier);
     final cancelToken = progressNotifier.beginCancelToken();
     FileConflictAction? conflictPolicy;
@@ -300,10 +319,18 @@ class BoardNotifier {
       for (var i = 0; i < nodes.length; i++) {
         throwIfTransferCancelled(cancelToken);
         final node = nodes[i];
+        if (isProjectPrivatePath(node.id)) {
+          skipped++;
+          continue;
+        }
         final targetPath = path.join(
           targetFolder,
           BoardFileOps.boardPath.basename(node.id),
         );
+        if (!isSafeLocalTransferPath(targetPath)) {
+          skipped++;
+          continue;
+        }
         final exists = node.data is FolderItem
             ? await Directory(targetPath).exists()
             : await File(targetPath).exists();
@@ -407,6 +434,10 @@ class BoardNotifier {
             index: i + 1,
             totalFiles: nodes.length,
           );
+          if (!isSafeLocalTransferPath(targetPath)) {
+            skipped++;
+            continue;
+          }
           final file = File(targetPath);
           await file.parent.create(recursive: true);
           await file.writeAsBytes(bytes);
@@ -568,6 +599,20 @@ class BoardNotifier {
       );
       return;
     }
+    final localFolderTarget = ref
+        .read(fileProvider.notifier)
+        .getFocusFolderNode();
+    final targetFolder = localFolderTarget?.id ?? localWorkspace.path;
+    final selectedBoardPath = selected?.id ?? selectedTab?.value.filePath;
+    if (!isSafeLocalTransferPath(targetFolder)) return;
+    if (selectedBoardPath != null) {
+      if (isProjectPrivatePath(selectedBoardPath)) return;
+      final targetPath = path.join(
+        targetFolder,
+        BoardFileOps.boardPath.basename(selectedBoardPath),
+      );
+      if (!isSafeLocalTransferPath(targetPath)) return;
+    }
 
     if (selected?.data is FileItem || selectedTab != null) {
       final boardPath = selected?.id ?? selectedTab?.value.filePath;
@@ -696,15 +741,23 @@ class BoardNotifier {
     TabData? selectedTab,
     Directory localWorkspace,
   ) async {
+    final selectedBoardValue = selected?.id ?? selectedTab?.value.filePath;
+    if (selectedBoardValue != null &&
+        isProjectPrivatePath(selectedBoardValue.toString())) {
+      return;
+    }
     final localFolderTarget = ref
         .read(fileProvider.notifier)
         .getFocusFolderNode();
     final sourceName = BoardFileOps.boardPath.basename(
       (selected?.id ?? selectedTab?.value.filePath).toString(),
     );
-    final targetPath = localFolderTarget?.id != null
-        ? path.join(localFolderTarget!.id, sourceName)
-        : path.join(localWorkspace.path, sourceName);
+    final targetFolder = localFolderTarget?.id ?? localWorkspace.path;
+    final targetPath = path.join(targetFolder, sourceName);
+    if (!isSafeLocalTransferPath(targetFolder) ||
+        !isSafeLocalTransferPath(targetPath)) {
+      return;
+    }
 
     if (selected?.data is FileItem || selectedTab != null) {
       final filePath = selected?.id ?? selectedTab?.value.filePath;
@@ -788,6 +841,9 @@ class BoardNotifier {
                 {'error': errorMsg},
               ),
             );
+        return;
+      }
+      if (!isSafeLocalTransferPath(targetPath)) {
         return;
       }
       final file = File(targetPath);

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pyrite_ide/core/i18n/i18n_key.dart';
 import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/models/serial_port_descriptor.dart';
+import 'package:pyrite_ide/core/services/project/project_device_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_session_registry.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -31,6 +32,7 @@ class SerialPortList extends ConsumerWidget {
     // Watch the notifier so session changes rebuild the rows; the registry
     // itself is not part of the provider's state.
     ref.watch(serialProvider);
+    final lastUsedPortPath = ref.watch(projectLastSerialPortProvider);
     final sessions = ref.read(serialProvider.notifier).sessions.sessions;
     return SliverList.builder(
       itemCount: ports.length,
@@ -50,6 +52,7 @@ class SerialPortList extends ConsumerWidget {
           key: ValueKey(port.path),
           port: port,
           session: session,
+          isProjectLastUsed: port.path == lastUsedPortPath,
           onConnect: onConnect,
           compact: compact,
         );
@@ -63,12 +66,14 @@ class _SerialPortTile extends ConsumerWidget {
     super.key,
     required this.port,
     required this.session,
+    required this.isProjectLastUsed,
     required this.onConnect,
     required this.compact,
   });
 
   final SerialPortDescriptor port;
   final SerialSession? session;
+  final bool isProjectLastUsed;
   final ValueChanged<String>? onConnect;
   final bool compact;
 
@@ -77,6 +82,7 @@ class _SerialPortTile extends ConsumerWidget {
     final onConnect = this.onConnect;
     final session = this.session;
     final isActive = session?.isActive ?? false;
+    final scheme = Theme.of(context).colorScheme;
     final details = <(I18nKey, String?)>[
       (I18nKey.devicesDetailDescription, port.description),
       (I18nKey.devicesDetailHwid, port.hwid),
@@ -97,15 +103,38 @@ class _SerialPortTile extends ConsumerWidget {
             : port.isUsb
             ? Icons.usb
             : Icons.developer_board_outlined,
-        color: isActive ? Theme.of(context).colorScheme.primary : null,
+        color: isActive ? scheme.primary : null,
       ),
       title: Text(port.path),
-      subtitle: Text(
-        isActive
-            ? translateInContext(context, I18nKey.devicesSessionActive)
-            : session != null
-            ? translateInContext(context, I18nKey.devicesSessionInactive)
-            : port.description,
+      subtitle: Row(
+        children: [
+          Flexible(
+            child: Text(
+              isActive
+                  ? translateInContext(context, I18nKey.devicesSessionActive)
+                  : session != null
+                  ? translateInContext(context, I18nKey.devicesSessionInactive)
+                  : port.description,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (isProjectLastUsed) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                translateInContext(context, I18nKey.devicesProjectLastUsed),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSecondaryContainer,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
       childrenPadding: EdgeInsetsDirectional.fromSTEB(
         16,

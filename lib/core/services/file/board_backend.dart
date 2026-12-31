@@ -17,6 +17,7 @@ import 'package:pyrite_ide/core/services/file/file_rename.dart';
 import 'package:pyrite_ide/core/services/file/file_sort.dart';
 import 'package:pyrite_ide/core/services/file/file_transfer_mode_provider.dart';
 import 'package:pyrite_ide/core/services/logging/app_log.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
 import 'package:pyrite_ide/core/services/serial/device_executor.dart';
 import 'package:pyrite_ide/core/services/serial/repl_mode_provider.dart';
@@ -1257,6 +1258,41 @@ print('$_freeSpaceMarker' + str(_free))
 // BoardFileOps — pure file I/O operations (no BuildContext)
 // ---------------------------------------------------------------------------
 
+/// 空间预检和上传共用同一遍历规则，在私有目录和链接处停止。
+Future<List<io.FileSystemEntity>> _listLocalTransferEntities(
+  io.Directory root, {
+  SyncIgnoreFilter? ignore,
+  void Function(int ignored)? onIgnored,
+}) async {
+  if (!isSafeLocalTransferPath(root.path)) return const [];
+  final result = <io.FileSystemEntity>[];
+  var ignored = 0;
+
+  Future<void> visit(io.Directory directory) async {
+    await for (final entity in directory.list(followLinks: false)) {
+      if (entity is io.Link || !isSafeLocalTransferPath(entity.path)) {
+        ignored++;
+        continue;
+      }
+      if (ignore != null && ignore.isIgnored(entity.path)) {
+        ignored++;
+        continue;
+      }
+      result.add(entity);
+      if (entity is io.Directory) {
+        if (io.FileSystemEntity.typeSync(entity.path, followLinks: false) ==
+            io.FileSystemEntityType.directory) {
+          await visit(entity);
+        }
+      }
+    }
+  }
+
+  await visit(root);
+  onIgnored?.call(ignored);
+  return result;
+}
+
 class BoardFileOps {
   static final boardPath = path.Context(style: path.Style.posix);
 
@@ -1428,6 +1464,91 @@ class BoardFileOps {
     }
   }
 
+  /// 无法确认目录内容时按受保护处理。普通文件不能直接递归列举，先从父目录确认类型。
+  Future<bool> boardPathContainsProjectPrivate(String targetPath) async {
+    if (isProjectPrivatePath(targetPath)) return true;
+    final target = normalizeBoardPath(targetPath);
+    try {
+      final siblings = await getFileList(path: boardPath.dirname(target));
+      final item = siblings
+          .where((e) => normalizeBoardPath(e.path) == target)
+          .firstOrNull;
+      if (item == null) return true;
+      if (!item.isFolder) return false;
+      final entries = await lisFolderRecursive(path: target);
+      return entries.any((entry) => isProjectPrivatePath(entry.path));
+    } catch (error) {
+      AppLog.d('board', '无法确认板端目录内容 $targetPath', error: error);
+      return true;
+    }
+  }
+
+  /// 覆盖前只清理普通内容，保留私有目录及所有祖先；检查失败时不允许覆盖。
+  Future<bool> prepareBoardFolderOverwrite(String targetPath) async {
+    if (isProjectPrivatePath(targetPath)) return false;
+    final List<BoardFileEntry> entries;
+    try {
+      entries = await lisFolderRecursive(path: targetPath);
+    } catch (error) {
+      AppLog.w(
+        'board',
+        'cannot list folder for overwrite path=$targetPath',
+        error: error,
+      );
+      return false;
+    }
+    final normalizedTarget = normalizeBoardPath(targetPath);
+    if (normalizedTarget == '/') return false;
+    final privateFiles = <String>{};
+    for (final entry in entries) {
+      final normalized = normalizeBoardPath(entry.path);
+      if (!boardPath.isWithin(normalizedTarget, normalized) ||
+          normalized != entry.path) {
+        return false;
+      }
+      if (isProjectPrivatePath(normalized)) privateFiles.add(normalized);
+    }
+    if (privateFiles.isEmpty) {
+      await deleteFolder(normalizedTarget);
+      return true;
+    }
+
+    final protectedFolders = <String>{normalizedTarget};
+    for (final privatePath in privateFiles) {
+      var current = privatePath;
+      while (current != normalizedTarget && current != '/') {
+        final parent = boardPath.dirname(current);
+        protectedFolders.add(parent);
+        if (parent == current) break;
+        current = parent;
+      }
+    }
+
+    for (final entry in entries) {
+      if (entry.isFolder) continue;
+      final normalized = normalizeBoardPath(entry.path);
+      if (isProjectPrivatePath(normalized)) continue;
+      await deleteFile(normalized);
+    }
+    final folders =
+        entries
+            .where((entry) => entry.isFolder)
+            .map((entry) => normalizeBoardPath(entry.path))
+            .toSet()
+            .toList()
+          ..sort(
+            (a, b) =>
+                boardPath.split(b).length.compareTo(boardPath.split(a).length),
+          );
+    for (final folder in folders) {
+      if (isProjectPrivatePath(folder) || protectedFolders.contains(folder)) {
+        continue;
+      }
+      await deleteFolder(folder);
+    }
+    return true;
+  }
+
   /// Free bytes reported by the device for [path], or `null` when unavailable.
   Future<int?> freeSpaceBytes({String path = '/'}) async {
     return ref.read(boardFileBackendProvider).freeSpaceBytes(path: path);
@@ -1483,13 +1604,15 @@ class BoardFileOps {
   }) async {
     var total = 0;
     for (final localPath in localPaths) {
+      if (!isSafeLocalTransferPath(localPath)) continue;
       final type = await io.FileSystemEntity.type(localPath);
       if (type == io.FileSystemEntityType.directory) {
-        await for (final entity in io.Directory(
-          localPath,
-        ).list(recursive: true, followLinks: false)) {
+        final entities = await _listLocalTransferEntities(
+          io.Directory(localPath),
+          ignore: ignore,
+        );
+        for (final entity in entities) {
           if (entity is! io.File) continue;
-          if (ignore != null && ignore.isIgnored(entity.path)) continue;
           try {
             total += await entity.length();
           } catch (error) {
@@ -1552,9 +1675,19 @@ class BoardTransfer {
     bool preflightSpace = true,
     SyncIgnoreFilter? ignore,
   }) async {
+    if (!isSafeLocalTransferPath(localPath) ||
+        isProjectPrivatePath(remotePath)) {
+      AppLog.w(
+        'transfer',
+        'skipped folder upload from private or linked source $localPath',
+      );
+      return 0;
+    }
     final dir = io.Directory(localPath);
     final entities = await _listUploadEntities(dir, ignore);
-    final files = entities.whereType<io.File>().toList(growable: false);
+    // 不依赖宿主文件系统的目录枚举顺序，保证上传进度与重试顺序一致。
+    final files = entities.whereType<io.File>().toList(growable: false)
+      ..sort((a, b) => a.path.compareTo(b.path));
     final createdDirs = <String>{};
     ref
         .read(fileTransferProgressProvider.notifier)
@@ -1625,6 +1758,14 @@ class BoardTransfer {
     for (var i = 0; i < files.length; i++) {
       throwIfTransferCancelled(cancel);
       final entity = files[i];
+      if (!isSafeLocalTransferPath(entity.path)) {
+        AppLog.w(
+          'transfer',
+          'skipped file that became private or linked: ${entity.path}',
+        );
+        skipped++;
+        continue;
+      }
       final relativePath = path
           .relative(entity.path, from: localPath)
           .replaceAll('\\', '/');
@@ -1674,26 +1815,12 @@ class BoardTransfer {
     io.Directory root,
     SyncIgnoreFilter? ignore,
   ) async {
-    if (ignore == null) {
-      return root.list(recursive: true).toList();
-    }
-    final result = <io.FileSystemEntity>[];
-    final pending = <io.Directory>[root];
     var ignored = 0;
-    while (pending.isNotEmpty) {
-      final current = pending.removeLast();
-      await for (final entity in current.list(followLinks: false)) {
-        if (ignore.isIgnored(entity.path)) {
-          // Counting only: a build/ or node_modules/ tree used to print one
-          // line per ignored entry, which is the largest log burst this code
-          // produced and carries no information the count does not.
-          ignored++;
-          continue;
-        }
-        result.add(entity);
-        if (entity is io.Directory) pending.add(entity);
-      }
-    }
+    final result = await _listLocalTransferEntities(
+      root,
+      ignore: ignore,
+      onIgnored: (count) => ignored = count,
+    );
     if (ignored > 0) {
       AppLog.d('transfer', 'ignored $ignored entries while scanning upload');
     }
@@ -1743,6 +1870,7 @@ class BoardTransfer {
       final boardSize = boardSizes[boardPath];
       if (boardSize == null) continue;
       try {
+        if (!isSafeLocalTransferPath(file.path)) continue;
         final bytes = await file.readAsBytes();
         if (bytes.length != boardSize) continue;
         localChecksums[boardPath] = crc32OfBytes(bytes);
@@ -1799,14 +1927,43 @@ class BoardTransfer {
     String localPath, {
     FileTransferCancelToken? cancel,
   }) async {
+    if (!isSafeLocalTransferPath(localPath) ||
+        isProjectPrivatePath(remotePath)) {
+      AppLog.w(
+        'transfer',
+        'skipped folder download into private or linked destination $localPath',
+      );
+      return 0;
+    }
     final items = await _ops.lisFolderRecursive(
       path: remotePath,
       includeMetadata: true,
     );
-    final folders = items
-        .where((item) => item.isFolder)
-        .toList(growable: false);
-    final files = items.where((item) => !item.isFolder).toList(growable: false);
+    String localPathFor(BoardFileEntry item) {
+      final relativePath = _boardPath
+          .relative(item.path, from: remotePath)
+          .replaceAll('\\', '/');
+      return path.join(localPath, relativePath);
+    }
+
+    final folders = <BoardFileEntry>[];
+    final files = <BoardFileEntry>[];
+    for (final item in items) {
+      final destination = localPathFor(item);
+      if (!_boardPath.isWithin(remotePath, item.path) ||
+          item.path.contains(r'\') ||
+          item.path.contains(':') ||
+          isProjectPrivatePath(item.path) ||
+          !path.isWithin(localPath, destination) ||
+          !isSafeLocalTransferPath(destination)) {
+        continue;
+      }
+      if (item.isFolder) {
+        folders.add(item);
+      } else {
+        files.add(item);
+      }
+    }
     ref
         .read(fileTransferProgressProvider.notifier)
         .start(
@@ -1831,10 +1988,8 @@ class BoardTransfer {
     }
 
     for (final item in folders) {
-      final relativePath = _boardPath
-          .relative(item.path, from: remotePath)
-          .replaceAll('\\', '/');
-      final localItemPath = path.join(localPath, relativePath);
+      final localItemPath = localPathFor(item);
+      if (!isSafeLocalTransferPath(localItemPath)) continue;
       await io.Directory(localItemPath).create(recursive: true);
     }
 
@@ -1844,10 +1999,11 @@ class BoardTransfer {
     for (var i = 0; i < files.length; i++) {
       throwIfTransferCancelled(cancel);
       final item = files[i];
-      final relativePath = _boardPath
-          .relative(item.path, from: remotePath)
-          .replaceAll('\\', '/');
-      final localItemPath = path.join(localPath, relativePath);
+      final localItemPath = localPathFor(item);
+      if (!isSafeLocalTransferPath(localItemPath)) {
+        skipped++;
+        continue;
+      }
       if (alreadyDownloaded.contains(localItemPath)) {
         skipped++;
         continue;
@@ -1858,6 +2014,10 @@ class BoardTransfer {
         index: i + 1,
         totalFiles: files.length,
       );
+      if (!isSafeLocalTransferPath(localItemPath)) {
+        skipped++;
+        continue;
+      }
       downloadedBytes += bytes.length;
       final file = io.File(localItemPath);
       await file.parent.create(recursive: true);
@@ -1892,6 +2052,11 @@ class BoardTransfer {
           .replaceAll('\\', '/');
       final localItemPath = path.join(localPath, relativePath);
       try {
+        if (isProjectPrivatePath(item.path) ||
+            isProjectPrivatePath(localItemPath) ||
+            !isSafeLocalTransferPath(localItemPath)) {
+          continue;
+        }
         final file = io.File(localItemPath);
         if (!await file.exists()) continue;
         final bytes = await file.readAsBytes();

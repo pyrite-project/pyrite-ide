@@ -10,6 +10,7 @@ import 'package:pyrite_ide/core/services/file/local_backend.dart' as local;
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
 import 'package:pyrite_ide/core/services/serial/serial_provider.dart';
+import 'package:pyrite_ide/features/project/project_actions.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
 
@@ -32,6 +33,7 @@ class EditorWelcome extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     final workspace = ref.watch(fileProvider);
+    final canInitialize = canInitializeProject(ref);
     final usb = ref.watch(serialProvider);
     return SingleChildScrollView(
       child: Padding(
@@ -93,6 +95,18 @@ class EditorWelcome extends ConsumerWidget {
                           .openFolder(),
                       icon: const Icon(Icons.folder_open_outlined),
                       label: const UseText(I18nKey.editorWelcomeOpenProject),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => createProject(context, ref),
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      label: const UseText(I18nKey.fileWorkspaceNew),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: canInitialize
+                          ? () => createProject(context, ref, initialize: true)
+                          : null,
+                      icon: const Icon(Icons.edit_note_outlined),
+                      label: UseText(initializeProjectLabel(ref)),
                     ),
                     OutlinedButton.icon(
                       onPressed: () => context.go("/tools"),

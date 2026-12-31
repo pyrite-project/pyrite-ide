@@ -6,7 +6,12 @@ import 'package:pyrite_ide/core/i18n/i18n_provider.dart';
 import 'package:pyrite_ide/core/models/serial_port_filter.dart';
 import 'package:pyrite_ide/core/services/app.dart';
 import 'package:pyrite_ide/core/services/data_registry.dart';
+import 'package:pyrite_ide/core/services/file/file_provider.dart';
+import 'package:pyrite_ide/core/services/logging/app_log.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/services/project/project_device_provider.dart';
+import 'package:pyrite_ide/core/services/project/project_device_store.dart';
+import 'package:pyrite_ide/core/services/project/project_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_port_filter_provider.dart';
 import 'package:pyrite_ide/core/services/serial/serial_provider.dart';
 import 'package:pyrite_ide/core/services/serial/web_repl_provider.dart';
@@ -28,16 +33,73 @@ class Tools extends ConsumerStatefulWidget {
 class _ToolsState extends ConsumerState<Tools> {
   bool _showDeviceStatus = false;
 
-  /// Connects on an explicit user request and explains an open failure.
-  /// Automatic reconnection calls [SerialNotifier.connectPort] directly, so
-  /// its retries stay silent.
+  /// 手动连接；成功后为当前 MPy 项目记住端口，自动重连不经过这里。
   Future<void> _connect(String path) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final workspace = container.read(fileProvider);
+    final initial = container.read(projectProvider).asData?.value;
     try {
       await ref.read(serialProvider.notifier).connectPort(path);
     } on SerialOpenException catch (error) {
       if (!mounted) return;
       showIdeError(context, _openFailureMessage(error));
+      return;
     }
+    try {
+      if (workspace == null ||
+          !identical(container.read(fileProvider), workspace) ||
+          (initial != null && !isMpyProjectContext(initial))) {
+        return;
+      }
+      final project = await container.read(projectProvider.future);
+      if (!identical(container.read(fileProvider), workspace) ||
+          project == null ||
+          !isMpyProjectContext(project) ||
+          !isSameProjectRoot(project.root, workspace.path)) {
+        return;
+      }
+      await _rememberProjectSerialPort(container, project.root, path);
+    } catch (error) {
+      // 本地偏好保存失败不影响已建立的连接。
+      AppLog.d('project', '保存项目串口偏好失败', error: error);
+    }
+  }
+
+  Future<void> _rememberProjectSerialPort(
+    ProviderContainer container,
+    String root,
+    String portPath,
+  ) async {
+    final outcome = await container
+        .read(projectDeviceStoreProvider)
+        .saveLastSerialPort(root, portPath);
+    switch (outcome) {
+      case ProjectDeviceSaveResult.saved:
+        container.invalidate(projectLastSerialPortProvider);
+      case ProjectDeviceSaveResult.tracked:
+        _warnProjectSerialPortNotSaved(
+          container,
+          I18nKey.devicesProjectPortTracked,
+        );
+      case ProjectDeviceSaveResult.unsafe:
+        _warnProjectSerialPortNotSaved(
+          container,
+          I18nKey.devicesProjectPortUnsafe,
+        );
+      case ProjectDeviceSaveResult.failed:
+        break;
+    }
+  }
+
+  void _warnProjectSerialPortNotSaved(
+    ProviderContainer container,
+    I18nKey key,
+  ) {
+    final registry = container.read(dataRegistryProvider);
+    final locale = container.read(activeLocaleProvider);
+    container
+        .read(ideMessageProvider.notifier)
+        .warning(translateFromRegistry(registry, locale, key));
   }
 
   String _openFailureMessage(SerialOpenException error) {

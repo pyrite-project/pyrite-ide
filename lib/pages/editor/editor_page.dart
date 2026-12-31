@@ -8,6 +8,7 @@ import 'package:pyrite_ide/core/services/editor/outline_tab.dart';
 import 'package:pyrite_ide/core/services/file/board_provider.dart';
 import 'package:pyrite_ide/core/services/file/file_provider.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/services/project/project_provider.dart';
 import 'package:pyrite_ide/core/services/serial/active_device_provider.dart';
 import 'package:pyrite_ide/core/services/serial/device_executor.dart';
 import 'package:pyrite_ide/core/services/serial/hardware_reset_provider.dart';
@@ -145,6 +146,7 @@ class EditorToolbar extends ConsumerWidget implements PreferredSizeWidget {
     final active = ref.watch(activeEditorTabProvider);
     final fileValue = active.value;
     final canSave = fileValue?.type == "file";
+    final canRun = ref.watch(canRunActiveScriptProvider);
     final isConnected = ref.watch(deviceConnectedProvider);
     final serialConnected = ref.watch(serialProvider).isConnected;
     final hardwareResetStrategy = ref.watch(hardwareResetStrategyProvider);
@@ -196,10 +198,15 @@ class EditorToolbar extends ConsumerWidget implements PreferredSizeWidget {
                   ),
             const SizedBox(width: 4),
             TooltipAnchor(
-              message: translateForWidget(ref, I18nKey.editorToolbarRun),
+              message: translateForWidget(
+                ref,
+                canSave && !canRun
+                    ? I18nKey.fileWorkspaceBlocked
+                    : I18nKey.editorToolbarRun,
+              ),
               child: IconButton(
                 icon: const Icon(Icons.play_arrow),
-                onPressed: canSave && isConnected
+                onPressed: canRun && isConnected
                     ? () => runCurrentFile(context, ref)
                     : null,
               ),

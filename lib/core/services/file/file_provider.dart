@@ -25,6 +25,7 @@ import 'package:pyrite_ide/core/services/file/local_backend.dart' as local;
 import 'package:pyrite_ide/core/services/file/local_backend.dart' as utils;
 import 'package:pyrite_ide/core/services/file/local_tree.dart';
 import 'package:pyrite_ide/core/services/message/ide_message.dart';
+import 'package:pyrite_ide/core/services/project/private_path.dart';
 import 'package:pyrite_ide/core/services/settings.dart';
 import 'package:pyrite_ide/core/utils/display_path.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
@@ -71,12 +72,17 @@ class FileNotifier extends StateNotifier<Directory?> {
     state = dir;
   }
 
+  void closeDirectory() {
+    state = null;
+    ref.read(localFileItemsProvider.notifier).requestReload();
+  }
+
   Future<Directory?> getDirectory() async {
     final String? path = await getDirectoryPath();
     final Directory? dir;
     if (path != null) {
       dir = Directory(path);
-      state = dir;
+      setDirectory(dir);
       return dir;
     } else {
       return null;
@@ -398,7 +404,15 @@ class FileNotifier extends StateNotifier<Directory?> {
     final ignore = await _uploadIgnoreFilter();
     if (!context.mounted) return;
     final passedPreflight = await _preflightUpload(context, [
-      for (final node in nodes) node.id,
+      for (final node in nodes)
+        if (isSafeLocalTransferPath(node.id) &&
+            !isProjectPrivatePath(
+              buildBoardUploadTargetPath(
+                sourcePath: node.id,
+                boardFolderPath: boardFolderTarget,
+              ),
+            ))
+          node.id,
     ], ignore: ignore);
     if (passedPreflight == null) return;
 
@@ -418,6 +432,11 @@ class FileNotifier extends StateNotifier<Directory?> {
           sourcePath: node.id,
           boardFolderPath: boardFolderTarget,
         );
+        if (!isSafeLocalTransferPath(node.id) ||
+            isProjectPrivatePath(targetPath)) {
+          skipped++;
+          continue;
+        }
         final isFolder = node.data is FolderItem;
         // The existence probe already carries the board bytes for files;
         // comparing them up front skips identical files without a dialog.
@@ -502,7 +521,17 @@ class FileNotifier extends StateNotifier<Directory?> {
             case FileConflictAction.overwrite:
               break;
           }
-          await _deleteBoardPath(targetPath, node.data is FolderItem);
+          if (node.data is FolderItem) {
+            if (!await ref
+                .read(boardProvider)
+                .ops
+                .prepareBoardFolderOverwrite(targetPath)) {
+              skipped++;
+              continue;
+            }
+          } else {
+            await ref.read(boardProvider).ops.deleteFile(targetPath);
+          }
         }
 
         if (node.data is FolderItem) {
@@ -518,7 +547,15 @@ class FileNotifier extends StateNotifier<Directory?> {
               );
           transferredFolders.add(targetPath);
         } else {
+          if (!isSafeLocalTransferPath(node.id)) {
+            skipped++;
+            continue;
+          }
           final bytes = await File(node.id).readAsBytes();
+          if (!isSafeLocalTransferPath(node.id)) {
+            skipped++;
+            continue;
+          }
           ref
               .read(fileTransferProgressProvider.notifier)
               .start(
@@ -613,7 +650,17 @@ class FileNotifier extends StateNotifier<Directory?> {
 
     final ignore = await _uploadIgnoreFilter();
     if (!context.mounted) return;
-    final budget = await _preflightUpload(context, sourcePaths, ignore: ignore);
+    final budget = await _preflightUpload(context, [
+      for (final sourcePath in sourcePaths)
+        if (isSafeLocalTransferPath(sourcePath) &&
+            !isProjectPrivatePath(
+              buildBoardUploadTargetPath(
+                sourcePath: sourcePath,
+                boardFolderPath: boardFolderTarget,
+              ),
+            ))
+          sourcePath,
+    ], ignore: ignore);
     if (budget == null) return;
 
     final progressNotifier = ref.read(fileTransferProgressProvider.notifier);
@@ -633,6 +680,11 @@ class FileNotifier extends StateNotifier<Directory?> {
           sourcePath: sourcePath,
           boardFolderPath: boardFolderTarget,
         );
+        if (!isSafeLocalTransferPath(sourcePath) ||
+            isProjectPrivatePath(targetPath)) {
+          skipped++;
+          continue;
+        }
         // The existence probe already carries the board bytes for files;
         // comparing them up front skips identical files without a dialog.
         final existingBoardBytes = isFolder
@@ -694,7 +746,17 @@ class FileNotifier extends StateNotifier<Directory?> {
             case FileConflictAction.overwrite:
               break;
           }
-          await _deleteBoardPath(targetPath, isFolder);
+          if (isFolder) {
+            if (!await ref
+                .read(boardProvider)
+                .ops
+                .prepareBoardFolderOverwrite(targetPath)) {
+              skipped++;
+              continue;
+            }
+          } else {
+            await ref.read(boardProvider).ops.deleteFile(targetPath);
+          }
         }
 
         if (isFolder) {
@@ -710,7 +772,15 @@ class FileNotifier extends StateNotifier<Directory?> {
               );
           transferredFolders.add(targetPath);
         } else {
+          if (!isSafeLocalTransferPath(sourcePath)) {
+            skipped++;
+            continue;
+          }
           final bytes = await File(sourcePath).readAsBytes();
+          if (!isSafeLocalTransferPath(sourcePath)) {
+            skipped++;
+            continue;
+          }
           ref
               .read(fileTransferProgressProvider.notifier)
               .start(
@@ -808,6 +878,7 @@ class FileNotifier extends StateNotifier<Directory?> {
 
     final localFolderTarget = localFolderPath ?? getFocusFolderNode()?.id;
     final targetFolder = localFolderTarget ?? localWorkspace.path;
+    if (!isSafeLocalTransferPath(targetFolder)) return;
     FileConflictAction? conflictPolicy;
     var imported = 0;
     var skipped = 0;
@@ -827,9 +898,17 @@ class FileNotifier extends StateNotifier<Directory?> {
     try {
       for (var i = 0; i < sourcePaths.length; i++) {
         final sourcePath = sourcePaths[i];
+        if (!isSafeLocalTransferPath(sourcePath)) {
+          skipped++;
+          continue;
+        }
         final sourceDir = Directory(sourcePath);
         final isFolder = await sourceDir.exists();
         final targetPath = path.join(targetFolder, path.basename(sourcePath));
+        if (!isSafeLocalTransferPath(targetPath)) {
+          skipped++;
+          continue;
+        }
         final exists = isFolder
             ? await Directory(targetPath).exists()
             : await File(targetPath).exists();
@@ -892,8 +971,18 @@ class FileNotifier extends StateNotifier<Directory?> {
         if (isFolder) {
           await _copyDirectory(sourceDir, Directory(targetPath));
         } else {
+          if (!isSafeLocalTransferPath(targetPath) ||
+              !isSafeLocalTransferPath(sourcePath)) {
+            skipped++;
+            continue;
+          }
           final targetFile = File(targetPath);
           await targetFile.parent.create(recursive: true);
+          if (!isSafeLocalTransferPath(targetPath) ||
+              !isSafeLocalTransferPath(sourcePath)) {
+            skipped++;
+            continue;
+          }
           await File(sourcePath).copy(targetPath);
         }
         imported++;
@@ -945,6 +1034,7 @@ class FileNotifier extends StateNotifier<Directory?> {
         .where((node) => !_isLocalNodeAlreadyInTargetFolder(node, targetFolder))
         .toList(growable: false);
     if (movableNodes.isEmpty) return;
+    if (!isSafeLocalTransferPath(targetFolder)) return;
     if (!await Directory(targetFolder).exists()) {
       if (context.mounted) {
         showEditorMessage(
@@ -980,7 +1070,15 @@ class FileNotifier extends StateNotifier<Directory?> {
       for (var i = 0; i < movableNodes.length; i++) {
         final node = movableNodes[i];
         final sourcePath = node.id;
+        if (!isSafeLocalTransferPath(sourcePath)) {
+          skipped++;
+          continue;
+        }
         final targetPath = path.join(targetFolder, path.basename(sourcePath));
+        if (!isSafeLocalTransferPath(targetPath)) {
+          skipped++;
+          continue;
+        }
         if (path.equals(sourcePath, targetPath)) {
           skipped++;
           continue;
@@ -996,6 +1094,13 @@ class FileNotifier extends StateNotifier<Directory?> {
               ),
             );
           }
+          skipped++;
+          continue;
+        }
+
+        final isFolder = node.data is FolderItem;
+        // 只移动部分内容会使目录下未移动的编辑器标签也被重定位。
+        if (isFolder && await _containsProjectPrivatePath(sourcePath)) {
           skipped++;
           continue;
         }
@@ -1048,6 +1153,10 @@ class FileNotifier extends StateNotifier<Directory?> {
             case FileConflictAction.overwrite:
               break;
           }
+          if (await _containsProjectPrivatePath(targetPath)) {
+            skipped++;
+            continue;
+          }
           await _deleteLocalPath(targetPath);
         }
 
@@ -1059,7 +1168,7 @@ class FileNotifier extends StateNotifier<Directory?> {
               totalFiles: movableNodes.length,
               bytesTotal: 0,
             );
-        if (node.data is FolderItem) {
+        if (isFolder) {
           await Directory(sourcePath).rename(targetPath);
         } else {
           await File(sourcePath).rename(targetPath);
@@ -1170,12 +1279,49 @@ class FileNotifier extends StateNotifier<Directory?> {
   }
 
   Future<void> _deleteLocalPath(String targetPath) async {
-    final type = await FileSystemEntity.type(targetPath);
-    if (type == FileSystemEntityType.directory) {
-      await Directory(targetPath).delete(recursive: true);
-    } else if (type != FileSystemEntityType.notFound) {
-      await File(targetPath).delete();
+    if (!isSafeLocalTransferPath(targetPath)) throw StateError('无法安全覆盖目标路径');
+    await _deleteLocalTreePreservingPrivate(targetPath);
+  }
+
+  /// 覆盖时留下私有目录和它的祖先，只删除链接本身，不进入链接指向的目录。
+  Future<bool> _deleteLocalTreePreservingPrivate(String targetPath) async {
+    if (isProjectPrivatePath(targetPath)) return true;
+    final type = await FileSystemEntity.type(targetPath, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return false;
+    if (type == FileSystemEntityType.link) {
+      await Link(targetPath).delete();
+      return false;
     }
+    if (type != FileSystemEntityType.directory) {
+      await File(targetPath).delete();
+      return false;
+    }
+    var preserved = false;
+    await for (final child in Directory(targetPath).list(followLinks: false)) {
+      if (await _deleteLocalTreePreservingPrivate(child.path)) {
+        preserved = true;
+      }
+    }
+    if (!preserved) {
+      await Directory(targetPath).delete();
+    }
+    return preserved;
+  }
+
+  Future<bool> _containsProjectPrivatePath(String targetPath) async {
+    if (isProjectPrivatePath(targetPath)) return true;
+    final type = await FileSystemEntity.type(targetPath, followLinks: false);
+    if (type != FileSystemEntityType.directory) return false;
+    try {
+      await for (final entity in Directory(
+        targetPath,
+      ).list(recursive: true, followLinks: false)) {
+        if (isProjectPrivatePath(entity.path)) return true;
+      }
+    } on FileSystemException {
+      return true;
+    }
+    return false;
   }
 
   bool _isLocalPathInside(String childPath, String parentPath) {
@@ -1195,18 +1341,44 @@ class FileNotifier extends StateNotifier<Directory?> {
   }
 
   Future<void> _copyDirectory(Directory source, Directory target) async {
+    if (!isSafeLocalTransferPath(source.path) ||
+        !isSafeLocalTransferPath(target.path)) {
+      return;
+    }
     await target.create(recursive: true);
-    await for (final entity in source.list(recursive: true)) {
-      final relativePath = path.relative(entity.path, from: source.path);
-      final targetPath = path.join(target.path, relativePath);
-      if (entity is Directory) {
-        await Directory(targetPath).create(recursive: true);
-      } else if (entity is File) {
-        final targetFile = File(targetPath);
-        await targetFile.parent.create(recursive: true);
-        await entity.copy(targetPath);
+
+    Future<void> copyInto(Directory sourceDir) async {
+      await for (final entity in sourceDir.list(followLinks: false)) {
+        if (!isSafeLocalTransferPath(entity.path)) continue;
+        final relativePath = path.relative(entity.path, from: source.path);
+        if (isProjectPrivatePath(relativePath)) continue;
+        final targetPath = path.join(target.path, relativePath);
+        if (!isSafeLocalTransferPath(targetPath)) continue;
+        final type = await FileSystemEntity.type(
+          entity.path,
+          followLinks: false,
+        );
+        if (type == FileSystemEntityType.directory) {
+          final childTarget = Directory(targetPath);
+          await childTarget.create(recursive: true);
+          await copyInto(Directory(entity.path));
+        } else if (type == FileSystemEntityType.file) {
+          if (!isSafeLocalTransferPath(targetPath) ||
+              !isSafeLocalTransferPath(entity.path)) {
+            continue;
+          }
+          final targetFile = File(targetPath);
+          await targetFile.parent.create(recursive: true);
+          if (!isSafeLocalTransferPath(targetPath) ||
+              !isSafeLocalTransferPath(entity.path)) {
+            continue;
+          }
+          await File(entity.path).copy(targetPath);
+        }
       }
     }
+
+    await copyInto(source);
   }
 
   Future<bool> _boardFolderExists(String targetPath) async {
@@ -1224,14 +1396,6 @@ class FileNotifier extends StateNotifier<Directory?> {
       return await ref.read(boardProvider).ops.getFileBytes(targetPath);
     } catch (_) {
       return null;
-    }
-  }
-
-  Future<void> _deleteBoardPath(String targetPath, bool folder) async {
-    if (folder) {
-      await ref.read(boardProvider).ops.deleteFolder(targetPath);
-    } else {
-      await ref.read(boardProvider).ops.deleteFile(targetPath);
     }
   }
 
@@ -1346,6 +1510,10 @@ class FileNotifier extends StateNotifier<Directory?> {
       );
       return;
     }
+    final selectedPath = selected?.id ?? selectedTab?.value.filePath;
+    if (selectedPath != null && !isSafeLocalTransferPath(selectedPath)) {
+      return;
+    }
 
     final TreeNode<FileSystemItem>? boardFolderTarget = ref
         .read(boardProvider)
@@ -1357,6 +1525,7 @@ class FileNotifier extends StateNotifier<Directory?> {
         sourcePath: sourcePath,
         boardFolderPath: boardFolderTarget?.id,
       );
+      if (isProjectPrivatePath(targetPath)) return;
 
       String content;
       try {
@@ -1422,6 +1591,10 @@ class FileNotifier extends StateNotifier<Directory?> {
       }
 
       final encodedBytes = utf8.encode(content);
+      if (!isSafeLocalTransferPath(sourcePath) ||
+          isProjectPrivatePath(targetPath)) {
+        return;
+      }
       // Single large files get the same pre-flight as batches; the size is the
       // bytes actually written, not the on-disk file length, because the editor
       // buffer may be larger than what was last saved.
@@ -1504,6 +1677,7 @@ class FileNotifier extends StateNotifier<Directory?> {
         sourcePath: selected!.id,
         boardFolderPath: boardFolderTarget?.id,
       );
+      if (isProjectPrivatePath(targetPath)) return;
       final progressNotifier = ref.read(fileTransferProgressProvider.notifier);
       final ignore = await _uploadIgnoreFilter();
       if (!context.mounted) return;
@@ -1584,6 +1758,18 @@ class FileNotifier extends StateNotifier<Directory?> {
         translateWithReplacements(ref, I18nKey.fileMessageSelectLocalItem),
       );
       return;
+    }
+    final selectedPath = selected?.id ?? selectedTab?.value.filePath;
+    if (selectedPath != null && !isSafeLocalTransferPath(selectedPath)) {
+      return;
+    }
+    if (selectedPath != null) {
+      final boardFolderTarget = ref.read(boardProvider).getFocusFolderNode();
+      final uploadTarget = buildBoardUploadTargetPath(
+        sourcePath: selectedPath,
+        boardFolderPath: boardFolderTarget?.id,
+      );
+      if (isProjectPrivatePath(uploadTarget)) return;
     }
 
     if (selected?.data is FileItem || selectedTab != null) {
@@ -1684,6 +1870,10 @@ class FileNotifier extends StateNotifier<Directory?> {
     String sourcePath,
     String targetPath,
   ) async {
+    if (!isSafeLocalTransferPath(sourcePath) ||
+        isProjectPrivatePath(targetPath)) {
+      return;
+    }
     final bytes = await File(sourcePath).readAsBytes();
     final budget = await ref
         .read(boardProvider)

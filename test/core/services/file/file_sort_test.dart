@@ -36,6 +36,23 @@ void main() {
     return [for (final entry in copy) entry.name];
   }
 
+  List<String> sortedLocal(
+    List<({bool isFolder, String name})> entries,
+    FileSortMode mode,
+  ) {
+    final copy = [...entries];
+    copy.sort(
+      (a, b) => compareLocalFileTreeEntries(
+        firstIsFolder: a.isFolder,
+        firstName: a.name,
+        secondIsFolder: b.isFolder,
+        secondName: b.name,
+        mode: mode,
+      ),
+    );
+    return [for (final entry in copy) entry.name];
+  }
+
   test('folders sort before files only in the type mode', () {
     // Type order groups folders as their own kind at the top.
     expect(
@@ -164,6 +181,45 @@ void main() {
         'main.py',
         'notes.txt',
       ],
+    );
+  });
+
+  test('the local comparator puts folders first in both modes', () {
+    for (final mode in FileSortMode.values) {
+      expect(
+        compareLocalFileTreeEntries(
+          firstIsFolder: true,
+          firstName: 'zebra',
+          secondIsFolder: false,
+          secondName: 'alpha',
+          mode: mode,
+        ),
+        lessThan(0),
+      );
+      expect(
+        compareLocalFileTreeEntries(
+          firstIsFolder: false,
+          firstName: 'alpha',
+          secondIsFolder: true,
+          secondName: 'zebra',
+          mode: mode,
+        ),
+        greaterThan(0),
+      );
+    }
+  });
+
+  test('the local name mode keeps both groups alphabetical', () {
+    expect(
+      sortedLocal([
+        (isFolder: false, name: 'main.py'),
+        (isFolder: true, name: 'lib'),
+        (isFolder: false, name: 'boot.py'),
+        (isFolder: true, name: 'Assets'),
+        (isFolder: false, name: 'README.md'),
+        (isFolder: true, name: 'zlib'),
+      ], FileSortMode.byName),
+      ['Assets', 'lib', 'zlib', 'boot.py', 'main.py', 'README.md'],
     );
   });
 

@@ -42,19 +42,12 @@ enum LspTypeCheckingMode {
   }
 }
 
-/// How sibling entries in a file tree are ordered.
-///
-/// [byName] sorts everything by name with folders interleaved among the
-/// files, like the raw directory listing a file manager shows in name order.
-/// [byType] groups by kind -- folders first, then files by extension. The two
-/// modes must stay visibly different: with folders forced to the top in both,
-/// neither order would look like what its label promises.
+/// 同一目录下的排序方式。本地文件树始终将文件夹排在文件之前。
 enum FileSortMode {
-  /// Alphabetical by name, case-insensitively, folders interleaved.
+  /// 按名称排序，忽略大小写。板端的文件夹和文件混排。
   byName,
 
-  /// Folders first, then files grouped by extension, alphabetical within
-  /// each group.
+  /// 文件夹优先，文件按扩展名分组，组内按名称排序。
   byType;
 
   String get jsonName => switch (this) {
