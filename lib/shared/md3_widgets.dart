@@ -456,18 +456,8 @@ class SettingsSection extends ConsumerWidget {
                   resolveI18nText(ref, title),
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
                     color: scheme.primary,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (description != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    resolveI18nText(ref, description!),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
               ],
             ),
           ),

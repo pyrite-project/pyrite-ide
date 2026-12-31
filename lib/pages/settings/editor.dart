@@ -48,7 +48,6 @@ class EditorSettings extends ConsumerWidget {
         ),
         SettingsSection(
           title: I18nKey.settingsEditorThemeSection,
-          description: I18nKey.settingsEditorThemeDescription,
           children: [
             ListTile(
               key: const Key('editor-theme-selector'),

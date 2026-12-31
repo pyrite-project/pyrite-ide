@@ -124,7 +124,6 @@ class _ToolsState extends ConsumerState<Tools> {
         SliverToBoxAdapter(
           child: PaneHeader(
             title: I18nKey.devicesAvailableSerialTitle,
-            subtitle: I18nKey.devicesAvailableSerialSubtitle,
             leadingIcon: Icons.usb,
             compact: compact,
             actions: [

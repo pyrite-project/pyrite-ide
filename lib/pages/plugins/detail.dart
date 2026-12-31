@@ -20,49 +20,23 @@ import 'package:pyrite_ide/shared/dialog_form_fields.dart';
 import 'package:pyrite_ide/shared/md3_widgets.dart';
 import 'package:pyrite_ide/shared/studio_text.dart';
 
-/// Monospace family for identifiers, versions and raw setting values.
+/// Monospace style for identifiers, versions and raw setting values.
 ///
-/// Anything a user might copy into a manifest or a bug report is rendered in
-/// it, so a value never reads as prose.
-const String _monoFont = 'JetBrainsMono';
-
-/// [_monoFont] applied on [style], with the theme's own family behind it.
-///
-/// The mono face has no CJK glyphs; value text it cannot draw would
-/// otherwise fall to an ad-hoc system font and stop matching the app's
-/// unified face. Reading the fallback from the theme keeps a plugin theme's
-/// font choice in charge.
-TextStyle _monoOf(ThemeData theme, [TextStyle? style]) {
+/// Uses the bundled face so glyph widths line metrics are identical on every
+/// platform, with the theme's own family behind it: JetBrainsMono has no CJK
+/// glyphs, and values such as contribution titles may contain Chinese.
+TextStyle _mono(ThemeData theme, [TextStyle? style]) {
   final family = theme.textTheme.bodyLarge?.fontFamily;
-  final fallbacks = [...?style?.fontFamilyFallback, ?family];
   return (style ?? const TextStyle()).copyWith(
-    fontFamily: _monoFont,
-    fontFamilyFallback: fallbacks.isEmpty ? null : fallbacks,
+    fontFamily: 'JetBrainsMono',
+    fontFamilyFallback: [family ?? 'monospace'],
   );
 }
 
-/// Width of the label column in a detail row, so values line up vertically.
-const double _labelWidth = 132;
-
 /// Row width at which a setting row switches to its compact form.
-///
-/// Measured on the row rather than on the window: the detail page caps its
-/// content at 880, so a window breakpoint would not track the space the
-/// control actually gets. 600 is the same split the app uses for its
-/// mobile/desktop layout modes.
 const double _compactRowWidth = 600;
 
-/// Share of a wide row's width given to the value control, clamped so a
-/// control is never too narrow to read a URL in, nor so wide that the title
-/// column starts wrapping.
-const double _controlShare = 0.42;
-const double _controlMinWidth = 200;
-const double _controlMaxWidth = 360;
-
 /// Full plugin detail page reached from the plugin center list.
-///
-/// The plugin center only discovers and manages; everything that describes a
-/// single plugin lives here so the list item no longer opens plugin UI.
 class PluginDetailPage extends ConsumerWidget {
   const PluginDetailPage({super.key, required this.pluginId});
 
@@ -84,41 +58,26 @@ class PluginDetailPage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _PluginIcon(plugin: plugin, size: 26),
-            const SizedBox(width: 10),
-            Flexible(child: Text(plugin.name)),
-          ],
-        ),
+        title: Text("插件详情")
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 880),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _PluginHeader(plugin: plugin, isRunning: isRunning),
-                if (manifest == null) ...[
-                  const SizedBox(height: 12),
-                  const _InvalidManifestBanner(),
-                ],
-                const SizedBox(height: 20),
-                _MetadataSection(
-                  plugin: plugin,
-                  isRunning: isRunning,
-                  activation: activation,
-                ),
-                if (manifest != null) _ConfigurationSection(pluginId: pluginId),
-                _PermissionsSection(plugin: plugin),
-                if (manifest != null) _ContributionsSection(pluginId: pluginId),
-                _MetricsSection(pluginId: pluginId),
-              ],
-            ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 880),
+          child: ListView(
+            padding: const EdgeInsets.all(12),
+            children: [
+              _PluginHeader(plugin: plugin, isRunning: isRunning),
+              if (manifest == null) const _InvalidManifestBanner(),
+              _MetadataSection(
+                plugin: plugin,
+                isRunning: isRunning,
+                activation: activation,
+              ),
+              _PermissionsSection(plugin: plugin),
+              if (manifest != null) _ContributionsSection(pluginId: pluginId),
+              _MetricsSection(pluginId: pluginId),
+              if (manifest != null) _ConfigurationSection(pluginId: pluginId),
+            ],
           ),
         ),
       ),
@@ -145,45 +104,15 @@ String pluginTypeText(WidgetRef ref, PluginType type) {
   return translateForWidget(ref, key);
 }
 
-/// The MD3 surface every section's rows sit on.
-///
-/// Shared by the read-only sections so they read as one family of panels
-/// instead of each inventing its own card.
-class _Surface extends StatelessWidget {
-  const _Surface({
-    this.padding = const EdgeInsets.all(16),
-    required this.child,
-  });
-
-  final EdgeInsetsGeometry padding;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: padding,
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: context.outerCorners,
-      ),
-      child: child,
-    );
-  }
-}
-
-/// A label / value line used by the read-only sections.
-///
-/// Values are monospace by default because most of them are identifiers,
-/// versions or raw JSON; [mono] turns that off for prose such as a
-/// description.
+/// Read-only label/value row shared by the overview, permissions, contributions
+/// and diagnostics sections. On a narrow row the value moves under its label.
 class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.label, required this.value, this.mono = true});
+  const _InfoRow(this.label, this.value, {this.mono = true, this.labelStyle});
 
-  final Widget label;
+  final Object label;
   final String value;
   final bool mono;
+  final TextStyle? labelStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -192,27 +121,88 @@ class _InfoRow extends StatelessWidget {
     final valueStyle = theme.textTheme.bodySmall?.copyWith(
       color: scheme.onSurface,
     );
+    final labelText = UseText(
+      label,
+      style:
+          labelStyle ??
+          theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+    );
+    final valueText = Text(
+      value,
+      style: mono ? _mono(theme, valueStyle) : valueStyle,
+    );
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: _labelWidth,
-            child: DefaultTextStyle.merge(
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-              child: label,
-            ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+      // The section lays its children out with a loose cross axis, so the row
+      // claims the full width itself; otherwise the stacked layout shrinks to
+      // its text and gets centred in the section.
+      child: SizedBox(
+        width: double.infinity,
+        child: LayoutBuilder(
+          builder: (context, constraints) => constraints.maxWidth < 420
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [labelText, const SizedBox(height: 2), valueText],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    SizedBox(width: 128, child: labelText),
+                    const SizedBox(width: 12),
+                    Expanded(child: valueText),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Muted placeholder row for a section with nothing to list.
+class _EmptyRow extends StatelessWidget {
+  const _EmptyRow(this.label);
+
+  final Object label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: SizedBox(
+        width: double.infinity,
+        child: UseText(
+          label,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-          Expanded(
-            child: Text(
-              value,
-              style: mono ? _monoOf(theme, valueStyle) : valueStyle,
-            ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Full-width, selectable error text shown under the section rows.
+class _ErrorBlock extends StatelessWidget {
+  const _ErrorBlock(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: SizedBox(
+        width: double.infinity,
+        child: SelectableText(
+          text,
+          style: _mono(
+            theme,
+            theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -259,7 +249,7 @@ class _PluginIcon extends StatelessWidget {
 }
 
 /// Extension-page style header: icon, name, status, publisher line and the
-/// lifecycle actions that used to float above the body.
+/// lifecycle actions.
 class _PluginHeader extends ConsumerWidget {
   const _PluginHeader({required this.plugin, required this.isRunning});
 
@@ -270,7 +260,8 @@ class _PluginHeader extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return _Surface(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -278,7 +269,7 @@ class _PluginHeader extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _PluginIcon(plugin: plugin, size: 56),
-              const SizedBox(width: 14),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -290,21 +281,16 @@ class _PluginHeader extends ConsumerWidget {
                       children: [
                         Text(
                           plugin.name,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        _statusBadge(context, ref),
-                        PillBadge(
-                          label: pluginTypeText(ref, plugin.type),
-                          containerColor: scheme.surfaceContainerHighest,
-                          foregroundColor: scheme.onSurfaceVariant,
+                          style: theme.textTheme.titleLarge
                         ),
                       ],
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      _publisherLine,
+                      [
+                        if (plugin.author.isNotEmpty) plugin.author,
+                        plugin.version,
+                      ].join(' - '),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -331,49 +317,6 @@ class _PluginHeader extends ConsumerWidget {
       ),
     );
   }
-
-  /// "author version": the publisher line an extension page leads with.
-  String get _publisherLine {
-    final parts = <String>[
-      if (plugin.author.isNotEmpty) plugin.author,
-      plugin.version,
-    ];
-    return parts.join(' | ');
-  }
-
-  Widget _statusBadge(BuildContext context, WidgetRef ref) {
-    final scheme = Theme.of(context).colorScheme;
-    return switch (plugin.status) {
-      PluginStatus.disabled => PillBadge(
-        label: pluginStatusText(ref, plugin.status),
-        containerColor: scheme.surfaceContainerHighest,
-        foregroundColor: scheme.onSurfaceVariant,
-      ),
-      PluginStatus.installing => PillBadge(
-        label: pluginStatusText(ref, plugin.status),
-        containerColor: scheme.tertiaryContainer,
-        foregroundColor: scheme.onTertiaryContainer,
-      ),
-      PluginStatus.uninstalled => PillBadge(
-        label: pluginStatusText(ref, plugin.status),
-        containerColor: scheme.errorContainer,
-        foregroundColor: scheme.onErrorContainer,
-      ),
-      PluginStatus.usable =>
-        isRunning
-            ? PillBadge(
-                label: translateForWidget(ref, I18nKey.pluginsDetailRunning),
-                icon: Icons.bolt,
-                containerColor: scheme.primaryContainer,
-                foregroundColor: scheme.onPrimaryContainer,
-              )
-            : PillBadge(
-                label: pluginStatusText(ref, plugin.status),
-                containerColor: scheme.secondaryContainer,
-                foregroundColor: scheme.onSecondaryContainer,
-              ),
-    };
-  }
 }
 
 class _InvalidManifestBanner extends StatelessWidget {
@@ -383,26 +326,28 @@ class _InvalidManifestBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer,
-        borderRadius: context.outerCorners,
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.error_outline, size: 20, color: scheme.onErrorContainer),
-          const SizedBox(width: 12),
-          Expanded(
-            child: UseText(
-              I18nKey.pluginsDetailManifestInvalid,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onErrorContainer,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: scheme.errorContainer,
+          borderRadius: context.outerCorners,
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.error_outline, size: 20, color: scheme.onErrorContainer),
+            const SizedBox(width: 12),
+            Expanded(
+              child: UseText(
+                I18nKey.pluginsDetailManifestInvalid,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onErrorContainer,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -421,73 +366,41 @@ class _MetadataSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final error = activation?.error;
     return SettingsSection(
       title: I18nKey.pluginsDetailOverview,
-      description: I18nKey.pluginsDetailOverviewDescription,
       children: [
-        _Surface(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _InfoRow(
-                label: UseText(I18nKey.pluginsDetailId),
-                value: plugin.id,
-              ),
-              _InfoRow(
-                label: UseText(I18nKey.pluginsDetailVersion),
-                value: plugin.version,
-              ),
-              if (plugin.author.isNotEmpty)
-                _InfoRow(
-                  label: UseText(I18nKey.pluginsDetailAuthor),
-                  value: plugin.author,
-                  mono: false,
-                ),
-              _InfoRow(
-                label: UseText(I18nKey.pluginsDetailType),
-                value: pluginTypeText(ref, plugin.type),
-                mono: false,
-              ),
-              _InfoRow(
-                label: UseText(I18nKey.pluginsDetailStatus),
-                value: pluginStatusText(ref, plugin.status),
-                mono: false,
-              ),
-              _InfoRow(
-                label: UseText(I18nKey.pluginsDetailRunning),
-                value: isRunning
-                    ? translateForWidget(ref, I18nKey.commonYes)
-                    : translateForWidget(ref, I18nKey.commonNo),
-                mono: false,
-              ),
-              if (activation != null)
-                _InfoRow(
-                  label: UseText(I18nKey.pluginsDetailActivation),
-                  value: activation!.state.name,
-                ),
-              if (plugin.description.isNotEmpty)
-                _InfoRow(
-                  label: UseText(I18nKey.pluginsDetailDescription),
-                  value: plugin.description,
-                  mono: false,
-                ),
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    '$error',
-                    style: _monoOf(
-                      theme,
-                      theme.textTheme.bodySmall?.copyWith(color: scheme.error),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+        _InfoRow(I18nKey.pluginsDetailId, plugin.id),
+        _InfoRow(I18nKey.pluginsDetailVersion, plugin.version),
+        if (plugin.author.isNotEmpty)
+          _InfoRow(I18nKey.pluginsDetailAuthor, plugin.author, mono: false),
+        _InfoRow(
+          I18nKey.pluginsDetailType,
+          pluginTypeText(ref, plugin.type),
+          mono: false,
         ),
+        _InfoRow(
+          I18nKey.pluginsDetailStatus,
+          pluginStatusText(ref, plugin.status),
+          mono: false,
+        ),
+        _InfoRow(
+          I18nKey.pluginsDetailRunning,
+          translateForWidget(
+            ref,
+            isRunning ? I18nKey.commonYes : I18nKey.commonNo,
+          ),
+          mono: false,
+        ),
+        if (activation != null)
+          _InfoRow(I18nKey.pluginsDetailActivation, activation!.state.name),
+        if (plugin.description.isNotEmpty)
+          _InfoRow(
+            I18nKey.pluginsDetailDescription,
+            plugin.description,
+            mono: false,
+          ),
+        if (error != null) _ErrorBlock('$error'),
       ],
     );
   }
@@ -504,24 +417,21 @@ class _PermissionsSection extends ConsumerWidget {
     final declared = plugin.declaredPermissions;
     return SettingsSection(
       title: I18nKey.pluginsDetailPermissions,
-      description: I18nKey.pluginsDetailPermissionsDescription,
-      children: [
-        _Surface(
-          child: declared.isEmpty
-              ? UseText(I18nKey.pluginsDetailPermissionsNone)
-              : Column(
-                  children: [
-                    for (final resource in declared.keys.toList()..sort())
-                      _InfoRow(
-                        label: Text(resource, style: _monoOf(theme)),
-                        value: (declared[resource]!.toList()..sort()).join(
-                          ', ',
-                        ),
-                      ),
-                  ],
+      children: declared.isEmpty
+          ? const [_EmptyRow(I18nKey.pluginsDetailPermissionsNone)]
+          : [
+              for (final resource in declared.keys.toList()..sort())
+                _InfoRow(
+                  resource,
+                  (declared[resource]!.toList()..sort()).join(', '),
+                  labelStyle: _mono(
+                    theme,
+                    theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
-        ),
-      ],
+            ],
     );
   }
 }
@@ -534,44 +444,32 @@ class _ContributionsSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final registry = ref.watch(contributionRegistryProvider);
-    final navigation = registry.navigation.all
-        .where((entry) => entry.pluginId == pluginId)
-        .toList();
-    final views = registry.views.all
-        .where((entry) => entry.pluginId == pluginId)
-        .toList();
-    final commands = registry.commands.all
-        .where((entry) => entry.pluginId == pluginId)
-        .toList();
+    final rows = <Widget>[];
+    void add<T>(
+      I18nKey label,
+      List<RegisteredContribution<T>> entries,
+      String Function(T) describe,
+    ) {
+      for (final entry in entries) {
+        if (entry.pluginId == pluginId) {
+          rows.add(_InfoRow(label, describe(entry.value)));
+        }
+      }
+    }
 
+    String describe(Object value) {
+      final typed = value as dynamic;
+      return '${typed.title} (${typed.id})';
+    }
+
+    add(I18nKey.pluginsDetailNavigation, registry.navigation.all, describe);
+    add(I18nKey.pluginsDetailViews, registry.views.all, describe);
+    add(I18nKey.pluginsDetailCommands, registry.commands.all, describe);
     return SettingsSection(
       title: I18nKey.pluginsDetailContributions,
-      description: I18nKey.pluginsDetailContributionsDescription,
-      children: [
-        _Surface(
-          child: navigation.isEmpty && views.isEmpty && commands.isEmpty
-              ? UseText(I18nKey.pluginsDetailContributionsNone)
-              : Column(
-                  children: [
-                    for (final entry in navigation)
-                      _InfoRow(
-                        label: UseText(I18nKey.pluginsDetailNavigation),
-                        value: '${entry.value.title} (${entry.value.id})',
-                      ),
-                    for (final entry in views)
-                      _InfoRow(
-                        label: UseText(I18nKey.pluginsDetailViews),
-                        value: '${entry.value.title} (${entry.value.id})',
-                      ),
-                    for (final entry in commands)
-                      _InfoRow(
-                        label: UseText(I18nKey.pluginsDetailCommands),
-                        value: '${entry.value.title} (${entry.value.id})',
-                      ),
-                  ],
-                ),
-        ),
-      ],
+      children: rows.isEmpty
+          ? const [_EmptyRow(I18nKey.pluginsDetailContributionsNone)]
+          : rows,
     );
   }
 }
@@ -583,97 +481,59 @@ class _MetricsSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
     final metrics = ref.watch(pluginMetricsProvider).forPlugin(pluginId);
     return SettingsSection(
       title: I18nKey.pluginsDiagnostics,
-      description: I18nKey.pluginsDiagnosticsDescription,
-      children: [
-        _Surface(
-          child: metrics == null
-              ? UseText(I18nKey.pluginsDiagnosticsEmpty)
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _InfoRow(
-                      label: UseText(I18nKey.pluginsMetricState),
-                      value: metrics.state,
-                    ),
-                    _InfoRow(
-                      label: const Text('Session'),
-                      value: metrics.sessionId,
-                    ),
-                    _InfoRow(
-                      label: const Text('Generation'),
-                      value: '${metrics.generation}',
-                    ),
-                    _InfoRow(
-                      label: UseText(I18nKey.pluginsMetricActivation),
-                      value:
-                          '${metrics.activationDuration?.inMilliseconds ?? '-'} ms',
-                    ),
-                    _InfoRow(
-                      label: UseText(I18nKey.pluginsMetricMessages),
-                      value: translateForWidgetWithReplacements(
-                        ref,
-                        I18nKey.pluginsMetricMessagesValue,
-                        {
-                          'sent': '${metrics.messagesSent}',
-                          'received': '${metrics.messagesReceived}',
-                        },
-                      ),
-                      mono: false,
-                    ),
-                    _InfoRow(
-                      label: const Text('RPC p50 / p95'),
-                      value:
-                          '${metrics.rpcP50Ms ?? '-'} / ${metrics.rpcP95Ms ?? '-'} ms',
-                    ),
-                    _InfoRow(
-                      label: UseText(I18nKey.pluginsMetricQueue),
-                      value:
-                          'event ${metrics.eventQueueDepth}/${metrics.eventQueueHighWater}, '
-                          'control ${metrics.controlQueueDepth}/${metrics.controlQueueHighWater}, '
-                          'patch ${metrics.patchQueueDepth}/${metrics.patchQueueHighWater}',
-                    ),
-                    _InfoRow(
-                      label: UseText(I18nKey.pluginsMetricFailures),
-                      value:
-                          'timeout ${metrics.timeouts}, cancel ${metrics.cancellations}, '
-                          'drop ${metrics.drops}, error ${metrics.errors}',
-                    ),
-                    if (metrics.lastError != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: SelectableText(
-                          '${metrics.lastError}\n${metrics.lastTraceback ?? ''}',
-                          style: _monoOf(
-                            theme,
-                            theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
+      children: metrics == null
+          ? const [_EmptyRow(I18nKey.pluginsDiagnosticsEmpty)]
+          : [
+              _InfoRow(I18nKey.pluginsMetricState, metrics.state),
+              _InfoRow('Session', metrics.sessionId),
+              _InfoRow('Generation', '${metrics.generation}'),
+              _InfoRow(
+                I18nKey.pluginsMetricActivation,
+                '${metrics.activationDuration?.inMilliseconds ?? '-'} ms',
+              ),
+              _InfoRow(
+                I18nKey.pluginsMetricMessages,
+                translateForWidgetWithReplacements(
+                  ref,
+                  I18nKey.pluginsMetricMessagesValue,
+                  {
+                    'sent': '${metrics.messagesSent}',
+                    'received': '${metrics.messagesReceived}',
+                  },
                 ),
-        ),
-      ],
+                mono: false,
+              ),
+              _InfoRow(
+                'RPC p50 / p95',
+                '${metrics.rpcP50Ms ?? '-'} / ${metrics.rpcP95Ms ?? '-'} ms',
+              ),
+              _InfoRow(
+                I18nKey.pluginsMetricQueue,
+                'event ${metrics.eventQueueDepth}/${metrics.eventQueueHighWater}, '
+                'control ${metrics.controlQueueDepth}/${metrics.controlQueueHighWater}, '
+                'patch ${metrics.patchQueueDepth}/${metrics.patchQueueHighWater}',
+              ),
+              _InfoRow(
+                I18nKey.pluginsMetricFailures,
+                'timeout ${metrics.timeouts}, cancel ${metrics.cancellations}, '
+                'drop ${metrics.drops}, error ${metrics.errors}',
+              ),
+              if (metrics.lastError != null)
+                _ErrorBlock(
+                  '${metrics.lastError}\n${metrics.lastTraceback ?? ''}',
+                ),
+            ],
     );
   }
 }
 
-/// The plugin's own settings.
+/// The plugin's own settings: filter bar, then one row per setting.
 ///
-/// Laid out the way a settings editor is: a filter bar, then one row per
-/// setting with the title on the left, the control on the right, the
-/// description under the title and the setting id under that. Every row is
-/// editable according to its declared type, and a row whose value differs from
-/// its default is marked and can be reset.
-///
-/// Rows narrow themselves down: below [_compactRowWidth] the control moves
-/// under the title and scalar values are edited through a dialog instead of an
-/// inline field, so the list stays usable on a phone-sized window.
+/// Rows narrow themselves down below [_compactRowWidth], where the control
+/// moves under the title and scalar values are edited through a dialog.
 class _ConfigurationSection extends ConsumerStatefulWidget {
   const _ConfigurationSection({required this.pluginId});
 
@@ -694,7 +554,7 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
   @override
   void initState() {
     super.initState();
-    _load(spinner: true);
+    _load();
   }
 
   @override
@@ -703,7 +563,9 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
     if (oldWidget.pluginId != widget.pluginId) {
       _search.clear();
       _onlyModified = false;
-      _load(spinner: true);
+      _items = const [];
+      _loading = true;
+      _load();
     }
   }
 
@@ -713,24 +575,19 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
     super.dispose();
   }
 
-  Future<void> _load({bool spinner = false}) async {
-    if (spinner && mounted) setState(() => _loading = true);
+  Future<void> _load() async {
+    List<Map<String, dynamic>> items;
     try {
-      final items = await ref
-          .read(pluginConfigStoreProvider)
-          .list(widget.pluginId);
-      if (!mounted) return;
-      setState(() {
-        _items = items;
-        _loading = false;
-      });
+      items = await ref.read(pluginConfigStoreProvider).list(widget.pluginId);
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _items = const [];
-        _loading = false;
-      });
+      // A failed read leaves the section empty instead of blocking the page.
+      items = const [];
     }
+    if (!mounted) return;
+    setState(() {
+      _items = items;
+      _loading = false;
+    });
   }
 
   Future<void> _set(String id, Object? value) async {
@@ -750,8 +607,6 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
     await _load();
   }
 
-  int get _modifiedCount => _items.where(_isModified).length;
-
   List<Map<String, dynamic>> get _visible {
     final query = _search.text.trim().toLowerCase();
     return [
@@ -764,63 +619,41 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
   @override
   Widget build(BuildContext context) {
     final visible = _visible;
+    final modifiedCount = _items.where(_isModified).length;
     return SettingsSection(
       title: I18nKey.pluginsDetailConfiguration,
-      description: I18nKey.pluginsDetailConfigDescription,
       children: [
-        _Surface(
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_items.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  child: _filterBar(context),
-                ),
-                const Divider(height: 1),
-              ],
-              // A static placeholder rather than a spinner: the settings load
-              // from a local file and finish in well under a frame in
-              // practice, and an indeterminate indicator would schedule frames
-              // for as long as it stays mounted.
-              if (_loading)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: UseText(
-                    I18nKey.pluginsDetailLoading,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                )
-              else if (_items.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: UseText(I18nKey.pluginsDetailConfigurationNone),
-                )
-              else if (visible.isEmpty)
-                const _NoMatch()
-              else
-                ..._rows(visible),
-            ],
+        if (_items.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: _filterBar(modifiedCount),
           ),
-        ),
+          const SectionDivider(),
+        ],
+        // A static placeholder rather than a spinner: settings load from a
+        // local file and an indeterminate indicator would keep scheduling
+        // frames for as long as it stays mounted.
+        if (_loading)
+          const _EmptyRow(I18nKey.pluginsDetailLoading)
+        else if (_items.isEmpty)
+          const _EmptyRow(I18nKey.pluginsDetailConfigurationNone)
+        else if (visible.isEmpty)
+          _noMatch(Theme.of(context))
+        else
+          ..._rows(visible),
       ],
     );
   }
 
-  /// One row per visible setting, separated by a hairline.
-  ///
-  /// Each row closes over its own id and default rather than over a list
-  /// index, so a row's callbacks keep pointing at the setting they were built
-  /// for even if the visible list changes under them.
+  /// One row per visible setting, separated by a hairline. Each row closes
+  /// over its own id and default so callbacks stay bound to their setting when
+  /// the visible list changes.
   List<Widget> _rows(List<Map<String, dynamic>> items) {
     final rows = <Widget>[];
     for (final item in items) {
       final id = item['id']?.toString() ?? '';
       final fallback = item['default'];
-      if (rows.isNotEmpty) rows.add(const Divider(height: 1));
+      if (rows.isNotEmpty) rows.add(const SectionDivider());
       rows.add(
         _SettingRow(
           item: item,
@@ -832,14 +665,10 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
     return rows;
   }
 
-  /// The settings search box.
-  ///
-  /// A plain themed [TextField]: fill, outline and focus ring come from the
-  /// input decoration theme, so the box follows whatever theme is active
-  /// instead of painting its own. The clear button keeps its decoration slot
-  /// in every state -- only its visibility flips -- so the box never resizes
+  /// The settings search box. The clear button keeps its decoration slot in
+  /// every state -- only its visibility flips -- so the box never resizes
   /// while typing.
-  Widget _searchField(BuildContext context) {
+  Widget _searchField() {
     return TextField(
       controller: _search,
       decoration: InputDecoration(
@@ -867,10 +696,7 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
     );
   }
 
-  Widget _filterBar(BuildContext context) {
-    // No style of its own: shape, side and typography come from the theme's
-    // segmented button, so a plugin theme restyles the filter with the rest
-    // of the app.
+  Widget _filterBar(int modifiedCount) {
     final filter = SegmentedButton<bool>(
       showSelectedIcon: false,
       segments: [
@@ -882,7 +708,7 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
           value: true,
           label: Text(
             '${translateForWidget(ref, I18nKey.pluginsDetailFilterModified)}'
-            '($_modifiedCount)',
+            '($modifiedCount)',
           ),
         ),
       ],
@@ -891,13 +717,10 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Side by side while there is room for both; stacked on a narrow
-        // screen, where sharing one line would squeeze the search box down to
-        // a few characters.
         if (constraints.maxWidth >= _compactRowWidth) {
           return Row(
             children: [
-              Expanded(child: _searchField(context)),
+              Expanded(child: _searchField()),
               const SizedBox(width: 10),
               filter,
             ],
@@ -906,12 +729,44 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _searchField(context),
+            _searchField(),
             const SizedBox(height: 8),
             Align(alignment: AlignmentDirectional.centerEnd, child: filter),
           ],
         );
       },
+    );
+  }
+
+  Widget _noMatch(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 28, 16, 28),
+        child: Column(
+          children: [
+            Icon(
+              Icons.filter_alt_off_outlined,
+              size: 28,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 10),
+            UseText(
+              I18nKey.pluginsDetailNoMatch,
+              style: theme.textTheme.bodyMedium
+            ),
+            const SizedBox(height: 4),
+            UseText(
+              I18nKey.pluginsDetailNoMatchHint,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -928,61 +783,14 @@ class _ConfigurationSectionState extends ConsumerState<_ConfigurationSection> {
   }
 }
 
-class _NoMatch extends StatelessWidget {
-  const _NoMatch();
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 28, 16, 28),
-      child: Column(
-        children: [
-          Icon(
-            Icons.filter_alt_off_outlined,
-            size: 28,
-            color: scheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: 10),
-          UseText(
-            I18nKey.pluginsDetailNoMatch,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
-          UseText(
-            I18nKey.pluginsDetailNoMatchHint,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Uniform placeholder shown instead of a stored password. A fixed length so
 /// even the value's length is not revealed.
 const String _passwordMask = '••••••••';
 
 /// One setting: title, description, id, then the control for its type.
 ///
-/// Visual hierarchy follows the settings editor: the title is the strongest
-/// element, the description is secondary, and the setting id is tertiary and
-/// dim. A row whose value differs from the declaration's default shows a
-/// reset affordance so it can be restored in one click.
-///
-/// The control follows the width the row actually has:
-///
-/// * A wide row keeps the label on the left and edits the value in place, in
-///   an MD3 text field on the right. Nothing is hidden behind a dialog.
-/// * A narrow row stacks the control under the label and reduces it to the
-///   value plus a small edit button, because a field wide enough to type into
-///   would leave no room for the title. The button opens the editor dialog.
+/// A wide row edits the value in place; a narrow row stacks the value and a
+/// small edit button that opens the editor dialog.
 class _SettingRow extends StatelessWidget {
   const _SettingRow({
     required this.item,
@@ -1004,36 +812,31 @@ class _SettingRow extends StatelessWidget {
   Object? get _default => item['default'];
   bool get _isPassword => _type == 'password';
   bool get _isStructured => _type == 'array' || _type == 'object';
+  bool get _isNumeric => _type == 'integer' || _type == 'number';
 
   List<Object?> get _enumValues =>
       (item['enum'] as List<dynamic>?)?.cast<Object?>() ?? const [];
 
   bool get _modified => jsonEncode(_value) != jsonEncode(_default);
 
-  /// Whether the setting currently holds nothing at all. A password counts as
-  /// unset only when its string is empty, since the row never inspects its
-  /// contents beyond that.
+  /// Whether the setting holds nothing at all. A password counts as unset only
+  /// when its string is empty.
   bool get _isEmpty =>
       _value == null || (_isPassword && (_value?.toString() ?? '').isEmpty);
 
-  /// Text the row shows for its current value. Passwords never render their
-  /// underlying string.
+  /// Text the row shows for its value. Passwords never render their string.
   String get _valueText {
-    if (_isPassword) {
-      final text = _value?.toString() ?? '';
-      return text.isEmpty ? '' : _passwordMask;
-    }
-    return _display(_value);
+    if (!_isPassword) return _display(_value);
+    return (_value?.toString() ?? '').isEmpty ? '' : _passwordMask;
   }
 
-  /// Text an editable control starts from. Unlike [_valueText] this is the
-  /// real value, including a password's, so it can be edited in place.
+  /// Text an editable control starts from, including a password's real value.
   String get _editableText {
-    if (_value == null) return '';
-    return _value is String ? _value as String : jsonEncode(_value);
+    final value = _value;
+    if (value == null) return '';
+    return value is String ? value : jsonEncode(value);
   }
 
-  /// Label of the affordance that opens the editor dialog on a narrow row.
   I18nKey get _editLabel {
     if (_isPassword) return I18nKey.pluginsDetailEditPassword;
     if (_isStructured) return I18nKey.pluginsDetailEditJson;
@@ -1042,24 +845,23 @@ class _SettingRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // The row decides for itself rather than taking the window's width:
-        // the section never has to guess how much space a control will end up
-        // with once the page's own gutters are applied.
-        final wide = constraints.maxWidth >= _compactRowWidth;
-        return Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(13, 10, 12, 10),
-          child: wide
-              ? _wideLayout(
-                  context,
-                  (constraints.maxWidth * _controlShare)
-                      .clamp(_controlMinWidth, _controlMaxWidth)
-                      .toDouble(),
-                )
-              : _compactLayout(context),
-        );
-      },
+    return SizedBox(
+      width: double.infinity,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= _compactRowWidth;
+          final controlWidth = (constraints.maxWidth * 0.42).clamp(
+            200.0,
+            360.0,
+          );
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: wide
+                ? _wideLayout(context, controlWidth)
+                : _compactLayout(context),
+          );
+        },
+      ),
     );
   }
 
@@ -1072,9 +874,7 @@ class _SettingRow extends StatelessWidget {
       children: [
         Text(
           _title,
-          style: theme.textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
+          style: theme.textTheme.titleSmall
         ),
         if (_description.isNotEmpty) ...[
           const SizedBox(height: 3),
@@ -1088,7 +888,7 @@ class _SettingRow extends StatelessWidget {
         const SizedBox(height: 5),
         Text(
           _id,
-          style: _monoOf(
+          style: _mono(
             theme,
             theme.textTheme.labelSmall?.copyWith(color: scheme.outline),
           ),
@@ -1100,16 +900,13 @@ class _SettingRow extends StatelessWidget {
   /// Label on the left, control in a fixed column on the right.
   Widget _wideLayout(BuildContext context, double controlWidth) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(child: _label(context)),
         const SizedBox(width: 12),
-        // The reset slot keeps its width whether or not the button is shown.
-        // A row that becomes modified therefore never shifts its control, and
-        // the field beside it keeps its element -- and the caret -- while the
-        // store round-trip rebuilds the row.
+        // The reset slot keeps its width whether or not the button is shown so
+        // a newly modified row never shifts its control.
         SizedBox(
-          width: 34,
+          width: 36,
           child: _modified && onReset != null
               ? _resetButton(context, onReset!)
               : null,
@@ -1122,8 +919,6 @@ class _SettingRow extends StatelessWidget {
   /// Label above the control, because a field wide enough to type into would
   /// leave nothing for the title.
   Widget _compactLayout(BuildContext context) {
-    // A switch needs no room to the side, so it stays on the trailing edge
-    // instead of taking a line of its own.
     if (_type == 'boolean') {
       return Row(
         children: [
@@ -1171,16 +966,13 @@ class _SettingRow extends StatelessWidget {
                 : _valueText,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            // Trailing, so the value sits against its button instead of
-            // drifting to the far end of a line of its own.
             textAlign: TextAlign.end,
-            // "Not set" is prose, not a value: it keeps the UI font so the
-            // mono face's missing CJK glyphs cannot turn it into tofu.
+            // "Not set" is prose, so it keeps the UI font.
             style: empty
                 ? theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   )
-                : _monoOf(
+                : _mono(
                     theme,
                     theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurface,
@@ -1192,17 +984,9 @@ class _SettingRow extends StatelessWidget {
         TooltipAnchor(
           message: translateInContext(context, _editLabel),
           child: IconButton(
-            icon: Icon(
-              _isPassword ? Icons.key_outlined : Icons.edit_outlined,
-              size: 16,
-            ),
+            icon: Icon(_isPassword ? Icons.key_outlined : Icons.edit_outlined),
             onPressed: () => _openEditor(context),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
             visualDensity: VisualDensity.compact,
-            style: IconButton.styleFrom(
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
           ),
         ),
       ],
@@ -1210,72 +994,65 @@ class _SettingRow extends StatelessWidget {
   }
 
   Widget _resetButton(BuildContext context, VoidCallback onReset) {
-    final scheme = Theme.of(context).colorScheme;
     return TooltipAnchor(
       message: translateInContext(context, I18nKey.pluginsDetailResetToDefault),
       child: IconButton(
-        icon: const Icon(Icons.restart_alt, size: 18),
+        icon: const Icon(Icons.restart_alt),
         onPressed: onReset,
-        color: scheme.primary,
-        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-        padding: EdgeInsets.zero,
+        color: Theme.of(context).colorScheme.primary,
         visualDensity: VisualDensity.compact,
-        style: IconButton.styleFrom(
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
       ),
     );
   }
 
-  /// The value, edited in place. This is the wide row's whole point: a
-  /// setting is a field you type in, not a button that opens a dialog.
+  /// The value, edited in place. Keyed by setting id so the text follows its
+  /// own setting when the search filter reorders or drops rows around it.
   Widget _inlineField(BuildContext context) {
     return _SettingField(
-      // Keyed by setting id so the text follows its own setting when the
-      // search filter reorders or drops rows around it.
       key: ValueKey(_id),
       text: _editableText,
       hintText: translateInContext(context, I18nKey.pluginsDetailUnset),
       obscure: _isPassword,
       multiline: _isStructured,
-      numeric: _type == 'integer' || _type == 'number',
-      onCommit: (text) => _commitText(context, text),
+      numeric: _isNumeric,
+      onCommit: (text) => _applyText(context, text),
     );
   }
 
-  /// Applies text typed into an inline field, returning the message to show
-  /// when it cannot be stored.
+  bool _differs(Object? value) => jsonEncode(value) != jsonEncode(_value);
+
+  /// Parses and applies [text] for this setting's type, returning the error
+  /// message when it is rejected. Used by both the inline field and the editor
+  /// dialog, so validation lives in one place.
   ///
-  /// A value that did not change is dropped here rather than written back:
-  /// every write persists the plugin's whole configuration file and notifies
-  /// the plugin, so merely tabbing through a row must not do any work.
-  String? _commitText(BuildContext context, String text) {
+  /// An unchanged value is dropped here rather than written back, because
+  /// every write persists the whole configuration file and notifies the
+  /// plugin.
+  String? _applyText(BuildContext context, String text) {
+    Object? parsed;
     switch (_type) {
       case 'integer':
-        final parsed = int.tryParse(text.trim());
+        parsed = int.tryParse(text.trim());
         if (parsed == null) {
           return translateInContext(
             context,
             I18nKey.pluginsDetailInvalidInteger,
           );
         }
-        if (jsonEncode(parsed) != jsonEncode(_value)) onChanged(parsed);
-        return null;
+        break;
       case 'number':
-        final parsed = num.tryParse(text.trim());
+        parsed = num.tryParse(text.trim());
         if (parsed == null) {
           return translateInContext(
             context,
             I18nKey.pluginsDetailInvalidNumber,
           );
         }
-        if (jsonEncode(parsed) != jsonEncode(_value)) onChanged(parsed);
-        return null;
+        break;
       case 'array':
       case 'object':
-        Object? decoded;
         try {
-          decoded = jsonDecode(text);
+          parsed = jsonDecode(text);
         } catch (error) {
           return translateInContextWithReplacements(
             context,
@@ -1284,8 +1061,8 @@ class _SettingRow extends StatelessWidget {
           );
         }
         final wrongShape =
-            (_type == 'array' && decoded is! List) ||
-            (_type == 'object' && decoded is! Map);
+            (_type == 'array' && parsed is! List) ||
+            (_type == 'object' && parsed is! Map);
         if (wrongShape) {
           return translateInContextWithReplacements(
             context,
@@ -1293,37 +1070,27 @@ class _SettingRow extends StatelessWidget {
             {'error': _type},
           );
         }
-        if (jsonEncode(decoded) != jsonEncode(_value)) onChanged(decoded);
-        return null;
+        break;
       default:
-        if (text != (_value?.toString() ?? '')) onChanged(text);
-        return null;
+        parsed = text;
     }
+    if (_differs(parsed)) onChanged(parsed);
+    return null;
   }
 
   /// A select box for a declared `enum`, matching the values the store will
   /// accept.
-  ///
-  /// A themed [DropdownButtonFormField]: the decoration comes from the input
-  /// decoration theme like every other field in the page. Initial rather than
-  /// a controlled value, because the form field applies a changed initial
-  /// value on rebuild -- a store round-trip (a reset, a reload) still repaints
-  /// the row's current value.
   Widget _enumControl(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final encoded = jsonEncode(_value);
-    Object? selected;
-    for (final candidate in _enumValues) {
-      if (jsonEncode(candidate) == encoded) {
-        selected = candidate;
-        break;
-      }
-    }
+    final selected = _enumValues
+        .where((candidate) => jsonEncode(candidate) == encoded)
+        .firstOrNull;
     return DropdownButtonFormField<Object?>(
       initialValue: selected,
       isExpanded: true,
-      style: _monoOf(theme, theme.textTheme.bodySmall),
+      style: _mono(theme, theme.textTheme.bodySmall),
       hint: Text(
         translateInContext(context, I18nKey.pluginsDetailUnset),
         style: theme.textTheme.bodySmall?.copyWith(
@@ -1345,250 +1112,122 @@ class _SettingRow extends StatelessWidget {
     );
   }
 
-  /// Opens the editor dialog for this setting.
-  ///
-  /// Only reachable from a narrow row: a wide one edits in place.
+  /// Opens the editor dialog for this setting, used by narrow rows.
   Future<void> _openEditor(BuildContext context) async {
-    if (_type == 'array' || _type == 'object') {
-      await _editJson(context);
-      return;
-    }
-    await _editScalar(context);
-  }
-
-  Future<void> _editScalar(BuildContext context) async {
-    final numeric = _type == 'integer' || _type == 'number';
-    // The reveal toggle lives in this closure so the dialog's StatefulBuilder
-    // can flip it without the row itself holding dialog-only state.
-    var revealPassword = false;
-    final result = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => DialogFormFields(
-        initialValues: [_value?.toString() ?? ''],
-        selectAll: true,
-        builder: (context, controllers) {
-          final theme = Theme.of(context);
-          final scheme = theme.colorScheme;
-          return AlertDialog(
-            title: UseText(
-              _isPassword
-                  ? I18nKey.pluginsDetailEditPassword
-                  : I18nKey.pluginsDetailEditValue,
-            ),
-            content: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _title,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _id,
-                    style: _monoOf(
-                      theme,
-                      theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  if (_description.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      _description,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 14),
-                  StatefulBuilder(
-                    builder: (context, setDialogState) => TextField(
-                      controller: controllers[0],
-                      autofocus: true,
-                      obscureText: _isPassword && !revealPassword,
-                      autocorrect: false,
-                      enableSuggestions: !_isPassword,
-                      keyboardType: numeric ? TextInputType.number : null,
-                      decoration: InputDecoration(
-                        suffixIcon: _isPassword
-                            ? TooltipAnchor(
-                                message: translateInContext(
-                                  context,
-                                  revealPassword
-                                      ? I18nKey.pluginsDetailHidePassword
-                                      : I18nKey.pluginsDetailShowPassword,
-                                ),
-                                child: IconButton(
-                                  icon: Icon(
-                                    revealPassword
-                                        ? Icons.visibility_off_outlined
-                                        : Icons.visibility_outlined,
-                                    size: 18,
-                                  ),
-                                  onPressed: () => setDialogState(
-                                    () => revealPassword = !revealPassword,
-                                  ),
-                                ),
-                              )
-                            : null,
-                      ),
-                      onSubmitted: (text) => Navigator.of(context).pop(text),
-                    ),
-                  ),
-                  if (_default != null) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      translateInContextWithReplacements(
-                        context,
-                        I18nKey.pluginsDetailDefaultValue,
-                        {
-                          'value': _isPassword
-                              ? _passwordMask
-                              : _display(_default),
-                        },
-                      ),
-                      style: _monoOf(
-                        theme,
-                        theme.textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: UseText(I18nKey.commonCancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(controllers[0].text),
-                child: UseText(I18nKey.pluginsDetailSave),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (result == null || !context.mounted) return;
-    Object? parsed = result;
-    if (_type == 'integer') {
-      parsed = int.tryParse(result.trim());
-      if (parsed == null) {
-        showIdeError(
-          context,
-          translateInContext(context, I18nKey.pluginsDetailInvalidInteger),
-        );
-        return;
-      }
-    } else if (_type == 'number') {
-      parsed = num.tryParse(result.trim());
-      if (parsed == null) {
-        showIdeError(
-          context,
-          translateInContext(context, I18nKey.pluginsDetailInvalidNumber),
-        );
-        return;
-      }
-    }
-    onChanged(parsed);
-  }
-
-  Future<void> _editJson(BuildContext context) async {
+    final structured = _isStructured;
     const encoder = JsonEncoder.withIndent('  ');
     final seed =
         _value ?? (_type == 'array' ? <Object?>[] : <String, Object?>{});
+    // The reveal toggle lives in this closure so the dialog can flip it
+    // without the row holding dialog-only state.
+    var reveal = false;
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => DialogFormFields(
-        initialValues: [encoder.convert(seed)],
-        builder: (context, controllers) {
-          final theme = Theme.of(context);
-          final scheme = theme.colorScheme;
-          return AlertDialog(
-            title: UseText(I18nKey.pluginsDetailEditJson),
-            content: SizedBox(
-              width: 520,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _id,
-                    style: _monoOf(
-                      theme,
-                      theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+        initialValues: [
+          structured ? encoder.convert(seed) : _value?.toString() ?? '',
+        ],
+        selectAll: !structured,
+        builder: (context, controllers) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final theme = Theme.of(context);
+            final scheme = theme.colorScheme;
+            return AlertDialog(
+              title: UseText(_editLabel),
+              content: SizedBox(
+                width: structured ? 520 : 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _label(context),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: structured ? 260 : null,
+                      child: TextField(
+                        controller: controllers[0],
+                        autofocus: true,
+                        expands: structured,
+                        maxLines: structured ? null : 1,
+                        textAlignVertical: structured
+                            ? TextAlignVertical.top
+                            : null,
+                        style: _mono(theme, theme.textTheme.bodySmall),
+                        obscureText: _isPassword && !reveal,
+                        autocorrect: false,
+                        enableSuggestions: !_isPassword,
+                        keyboardType: _isNumeric
+                            ? TextInputType.number
+                            : (structured ? TextInputType.multiline : null),
+                        decoration: InputDecoration(
+                          suffixIcon: _isPassword
+                              ? TooltipAnchor(
+                                  message: translateInContext(
+                                    context,
+                                    reveal
+                                        ? I18nKey.pluginsDetailHidePassword
+                                        : I18nKey.pluginsDetailShowPassword,
+                                  ),
+                                  child: IconButton(
+                                    icon: Icon(
+                                      reveal
+                                          ? Icons.visibility_off_outlined
+                                          : Icons.visibility_outlined,
+                                      size: 18,
+                                    ),
+                                    onPressed: () =>
+                                        setDialogState(() => reveal = !reveal),
+                                  ),
+                                )
+                              : null,
+                        ),
+                        onSubmitted: structured
+                            ? null
+                            : (text) => Navigator.of(context).pop(text),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 260,
-                    child: TextField(
-                      controller: controllers[0],
-                      autofocus: true,
-                      expands: true,
-                      maxLines: null,
-                      textAlignVertical: TextAlignVertical.top,
-                      style: _monoOf(theme, theme.textTheme.bodySmall),
-                    ),
-                  ),
-                ],
+                    if (!structured && _default != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        translateInContextWithReplacements(
+                          context,
+                          I18nKey.pluginsDetailDefaultValue,
+                          {
+                            'value': _isPassword
+                                ? _passwordMask
+                                : _display(_default),
+                          },
+                        ),
+                        style: _mono(
+                          theme,
+                          theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: UseText(I18nKey.commonCancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(controllers[0].text),
-                child: UseText(I18nKey.pluginsDetailSave),
-              ),
-            ],
-          );
-        },
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: UseText(I18nKey.commonCancel),
+                ),
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.of(context).pop(controllers[0].text),
+                  child: UseText(I18nKey.pluginsDetailSave),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
     if (result == null || !context.mounted) return;
-    Object? decoded;
-    try {
-      decoded = jsonDecode(result);
-    } catch (error) {
-      showIdeError(
-        context,
-        translateInContextWithReplacements(
-          context,
-          I18nKey.pluginsDetailInvalidJson,
-          {'error': '$error'},
-        ),
-      );
-      return;
-    }
-    final wrongShape =
-        (_type == 'array' && decoded is! List) ||
-        (_type == 'object' && decoded is! Map);
-    if (wrongShape) {
-      showIdeError(
-        context,
-        translateInContextWithReplacements(
-          context,
-          I18nKey.pluginsDetailInvalidJson,
-          {'error': _type},
-        ),
-      );
-      return;
-    }
-    onChanged(decoded);
+    final error = _applyText(context, result);
+    if (error != null) showIdeError(context, error);
   }
 
   String _display(Object? value) {
@@ -1598,12 +1237,8 @@ class _SettingRow extends StatelessWidget {
   }
 }
 
-/// An MD3 text field that edits one setting in place.
-///
-/// The value is committed when the field loses focus or the user presses
-/// Enter -- never per keystroke. Every commit round-trips through the store,
-/// rewrites the plugin's configuration file and notifies the plugin, which is
-/// far too much work to do while someone is still typing.
+/// An MD3 text field that edits one setting in place. Values commit on focus
+/// loss or Enter, never per keystroke.
 class _SettingField extends StatefulWidget {
   const _SettingField({
     super.key,
@@ -1615,18 +1250,9 @@ class _SettingField extends StatefulWidget {
     this.numeric = false,
   });
 
-  /// The stored value as text. A change here replaces what the field shows,
-  /// unless the user is still editing it.
   final String text;
-
-  /// Shown while the setting holds nothing, so an empty field still reads as
-  /// "not set" rather than as a rendering bug.
   final String hintText;
-
-  /// Applies [text]. Returns the message to show when the value is rejected,
-  /// or null once it has been handed to the store.
   final String? Function(String text) onCommit;
-
   final bool obscure;
   final bool multiline;
   final bool numeric;
@@ -1659,9 +1285,7 @@ class _SettingFieldState extends State<_SettingField> {
     super.didUpdateWidget(oldWidget);
     if (widget.text == oldWidget.text) return;
     _committed = widget.text;
-    // A value changed from outside -- a reset, or the store normalising what
-    // was typed -- replaces the text. A focused field is left alone: whatever
-    // is in it is still being edited.
+    // A focused field is left alone: whatever is in it is still being edited.
     if (!_focus.hasFocus && _controller.text != widget.text) {
       _controller.text = widget.text;
     }
@@ -1697,7 +1321,7 @@ class _SettingFieldState extends State<_SettingField> {
     return TextField(
       controller: _controller,
       focusNode: _focus,
-      style: _monoOf(theme, theme.textTheme.bodySmall),
+      style: _mono(theme, theme.textTheme.bodySmall),
       obscureText: widget.obscure && !_revealed,
       autocorrect: false,
       enableSuggestions: !widget.obscure,
@@ -1710,12 +1334,9 @@ class _SettingFieldState extends State<_SettingField> {
           ? TextInputAction.newline
           : TextInputAction.done,
       onSubmitted: widget.multiline ? null : (_) => _commit(),
-      // A click elsewhere commits. Desktop fields do not drop focus on their
+      // A click elsewhere commits; desktop fields do not drop focus on their
       // own, and a value that only lands on Enter reads as unsaved.
       onTapOutside: (_) => _focus.unfocus(),
-      // Fill, outline, focus ring and hint colour all come from the input
-      // decoration theme, so a plugin theme shapes this field the way it
-      // shapes every other field in the app.
       decoration: InputDecoration(
         hintText: widget.hintText,
         errorText: _error,
@@ -1736,14 +1357,9 @@ class _SettingFieldState extends State<_SettingField> {
       child: IconButton(
         icon: Icon(
           _revealed ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-          size: 16,
         ),
         onPressed: () => setState(() => _revealed = !_revealed),
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-        style: IconButton.styleFrom(
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        visualDensity: VisualDensity.compact,
       ),
     );
   }
@@ -1836,9 +1452,24 @@ class _Actions extends ConsumerWidget {
     }
   }
 
+  Widget _outlined(
+    IconData icon,
+    Object label,
+    VoidCallback onPressed, {
+    Color? color,
+  }) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      style: color == null
+          ? null
+          : OutlinedButton.styleFrom(foregroundColor: color),
+      icon: Icon(icon, size: 18),
+      label: UseText(label),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final scheme = Theme.of(context).colorScheme;
     final isUsable = plugin.status == PluginStatus.usable;
     final isService = plugin.type == PluginType.service;
     return Wrap(
@@ -1852,46 +1483,42 @@ class _Actions extends ConsumerWidget {
             label: UseText(I18nKey.pluginsActionOpen),
           ),
         if (isUsable)
-          OutlinedButton.icon(
-            onPressed: () =>
-                unawaited(_changeStatus(context, ref, PluginStatus.disabled)),
-            icon: const Icon(Icons.pause_circle_outline, size: 18),
-            label: UseText(I18nKey.pluginsActionDisable),
+          _outlined(
+            Icons.pause_circle_outline,
+            I18nKey.pluginsActionDisable,
+            () => unawaited(_changeStatus(context, ref, PluginStatus.disabled)),
           ),
         if (plugin.status == PluginStatus.disabled)
-          OutlinedButton.icon(
-            onPressed: () =>
-                unawaited(_changeStatus(context, ref, PluginStatus.usable)),
-            icon: const Icon(Icons.play_circle_outline, size: 18),
-            label: UseText(I18nKey.pluginsActionEnable),
+          _outlined(
+            Icons.play_circle_outline,
+            I18nKey.pluginsActionEnable,
+            () => unawaited(_changeStatus(context, ref, PluginStatus.usable)),
           ),
         if (isUsable && isService && !isRunning)
-          OutlinedButton.icon(
-            onPressed: () =>
-                ref.read(pluginRunManagerProvider.notifier).start(plugin),
-            icon: const Icon(Icons.play_arrow, size: 18),
-            label: UseText(I18nKey.pluginsActionStart),
+          _outlined(
+            Icons.play_arrow,
+            I18nKey.pluginsActionStart,
+            () => ref.read(pluginRunManagerProvider.notifier).start(plugin),
           ),
         if (isUsable && isService && isRunning)
-          OutlinedButton.icon(
-            onPressed: () => unawaited(
+          _outlined(
+            Icons.stop,
+            I18nKey.pluginsActionStop,
+            () => unawaited(
               ref.read(pluginRunManagerProvider.notifier).stop(plugin),
             ),
-            icon: const Icon(Icons.stop, size: 18),
-            label: UseText(I18nKey.pluginsActionStop),
           ),
         if (isUsable)
-          OutlinedButton.icon(
-            onPressed: () =>
-                ref.read(pluginManagerProvider.notifier).restart(plugin),
-            icon: const Icon(Icons.refresh, size: 18),
-            label: UseText(I18nKey.pluginsActionRestart),
+          _outlined(
+            Icons.refresh,
+            I18nKey.pluginsActionRestart,
+            () => ref.read(pluginManagerProvider.notifier).restart(plugin),
           ),
-        OutlinedButton.icon(
-          onPressed: () => unawaited(_confirmDelete(context, ref)),
-          style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
-          icon: const Icon(Icons.delete_outline, size: 18),
-          label: UseText(I18nKey.pluginsActionDelete),
+        _outlined(
+          Icons.delete_outline,
+          I18nKey.pluginsActionDelete,
+          () => unawaited(_confirmDelete(context, ref)),
+          color: Theme.of(context).colorScheme.error,
         ),
       ],
     );

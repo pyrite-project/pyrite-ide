@@ -233,35 +233,43 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
 
     if (searchState.status == SearchStatus.done) {
-      return Container(
+      return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         child: Row(
           children: [
-            Text(
-              _tr(ref, I18nKey.searchFilesMatched, {
-                'files': '${searchState.matchedFiles}',
-              }),
-              style: TextStyle(color: scheme.onSurfaceVariant),
+            Expanded(
+              child: Text(
+                '${_tr(ref, I18nKey.searchFilesMatched, {
+                  'files': '${searchState.matchedFiles}',
+                })}'
+                ' '
+                '${_tr(ref, I18nKey.searchMatchesInFile, {
+                  'count': '${searchState.totalMatches}',
+                })}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
             ),
-            Text('  ·  ', style: TextStyle(color: scheme.onSurfaceVariant)),
-            Text(
-              _tr(ref, I18nKey.searchMatchesInFile, {
-                'count': '${searchState.totalMatches}',
-              }),
-              style: TextStyle(color: scheme.onSurfaceVariant),
+            TooltipAnchor(
+              message: _tr(ref, I18nKey.searchExpandAll),
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () =>
+                    ref.read(searchCollapsedProvider.notifier).state = {},
+                icon: const Icon(Icons.unfold_more, size: 20),
+              ),
             ),
-            const Spacer(),
-            TextButton(
-              onPressed: () =>
-                  ref.read(searchCollapsedProvider.notifier).state = {},
-              child: Text(_tr(ref, I18nKey.searchExpandAll)),
-            ),
-            TextButton(
-              onPressed: () =>
-                  ref.read(searchCollapsedProvider.notifier).state = {
-                    for (final r in searchState.results) r.filePath,
-                  },
-              child: Text(_tr(ref, I18nKey.searchCollapseAll)),
+            TooltipAnchor(
+              message: _tr(ref, I18nKey.searchCollapseAll),
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () =>
+                    ref.read(searchCollapsedProvider.notifier).state = {
+                      for (final r in searchState.results) r.filePath,
+                    },
+                icon: const Icon(Icons.unfold_less, size: 20),
+              ),
             ),
           ],
         ),

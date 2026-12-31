@@ -108,22 +108,6 @@ enum I18nKey {
     'plugins.detail.manifest_invalid',
     'Manifest 无效或未通过校验，插件无法运行',
   ),
-  pluginsDetailOverviewDescription(
-    'plugins.detail.overview_description',
-    '标识、版本与当前运行状态。',
-  ),
-  pluginsDetailConfigDescription(
-    'plugins.detail.config_description',
-    '插件声明的设置项。改动会立即保存并通知插件。',
-  ),
-  pluginsDetailPermissionsDescription(
-    'plugins.detail.permissions_description',
-    '插件声明需要访问的宿主资源与操作。',
-  ),
-  pluginsDetailContributionsDescription(
-    'plugins.detail.contributions_description',
-    '插件注册到宿主的导航容器、视图与命令。',
-  ),
   pluginsDetailSearchSettings('plugins.detail.search_settings', '搜索设置'),
   pluginsDetailFilterAll('plugins.detail.filter_all', '全部'),
   pluginsDetailFilterModified('plugins.detail.filter_modified', '已修改'),
@@ -145,10 +129,6 @@ enum I18nKey {
   pluginsDetailInvalidInteger('plugins.detail.invalid_integer', '不是有效的整数'),
   pluginsDetailInvalidJson('plugins.detail.invalid_json', '不是有效的 JSON：{error}'),
   pluginsDetailSaveFailed('plugins.detail.save_failed', '保存失败：{error}'),
-  pluginsDiagnosticsDescription(
-    'plugins.diagnostics.description',
-    '进程通信与激活的实时统计，随插件运行更新。',
-  ),
   pluginsActionOpen('plugins.action.open', '打开'),
   commonYes('common.yes', '是'),
   commonNo('common.no', '否'),
@@ -436,10 +416,6 @@ enum I18nKey {
   devicesRefreshUsb('devices.action.refresh_usb', '刷新设备列表'),
   devicesConnectUsb('devices.action.connect_usb', '连接此设备'),
   devicesAvailableSerialTitle('devices.available_serial.title', '可用串口'),
-  devicesAvailableSerialSubtitle(
-    'devices.available_serial.subtitle',
-    '选择开发板对应的串口连接到 REPL',
-  ),
   devicesEmptySerialTitle('devices.empty_serial.title', '未发现串口'),
   devicesEmptySerialMessage(
     'devices.empty_serial.message',
@@ -447,7 +423,7 @@ enum I18nKey {
   ),
   devicesRefreshSerial('devices.action.refresh_serial', '刷新串口列表'),
   devicesConnectSerial('devices.action.connect_serial', '连接此串口'),
-  devicesSerialFilterHint('devices.serial_filter.hint', '筛选串口：路径、描述、VID:PID'),
+  devicesSerialFilterHint('devices.serial_filter.hint', '路径、描述、VID:PID'),
   devicesSerialFilterMenu('devices.serial_filter.menu', '过滤选项'),
   devicesSerialFilterUsbOnly(
     'devices.serial_filter.usb_only',
@@ -551,7 +527,7 @@ enum I18nKey {
   settingsStylePluginTheme('settings.style.plugin_theme.title', '插件主题'),
   settingsStylePluginThemeDescription(
     'settings.style.plugin_theme.description',
-    '覆盖主题风格与颜色',
+    '将会覆盖应用全局主题风格与颜色',
   ),
   settingsStyleBuiltin('settings.style.builtin', '内置'),
   settingsStyleDarkOnly('settings.style.dark_only', '仅暗色'),
@@ -750,10 +726,6 @@ enum I18nKey {
   commonRefresh('common.refresh', '刷新'),
   settingsEditorFontSection('settings.editor.font_section.title', '排版'),
   settingsEditorThemeSection('settings.editor.theme_section.title', '编辑器主题'),
-  settingsEditorThemeDescription(
-    'settings.editor.theme_section.description',
-    '代码高亮配色，亮暗随应用主题切换。',
-  ),
   settingsEditorColorScheme('settings.editor.color_scheme', '配色方案'),
   settingsEditorThemePluginLocked(
     'settings.editor.theme.plugin_locked',
@@ -2123,7 +2095,7 @@ enum I18nKey {
   paletteExecuteFailed('palette.execute_failed', '命令执行失败：{error}'),
   paletteDisabled('palette.disabled', '当前不可用'),
   paletteFileModeHint('palette.file_mode_hint', '快速打开项目文件'),
-  paletteShortcutHint('palette.shortcut_hint', '↑↓ 选择 · Enter 执行 · Esc 关闭'),
+  paletteShortcutHint('palette.shortcut_hint', '↑↓ 选择  Enter 执行  Esc 关闭'),
   editorSplitRight('editor.split.right', '向右拆分编辑器'),
   editorSplitDown('editor.split.down', '向下拆分编辑器'),
   editorCloseGroup('editor.close_group', '关闭编辑器组'),
